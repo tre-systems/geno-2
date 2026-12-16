@@ -40,6 +40,7 @@ pub struct FrameContext<'a> {
 
     pub gpu: Option<render::GpuState<'a>>,
     pub render_forced_scale: Rc<Cell<Option<f32>>>,
+    pub render_profiling: Rc<Cell<bool>>,
     pub render_snapshot: Rc<RefCell<RenderSnapshot>>,
     pub queued_ripple_uv: Rc<RefCell<Option<input::RippleEvent>>>,
 
@@ -105,7 +106,7 @@ impl<'a> FrameContext<'a> {
             let sum: f32 = played.iter().map(|ev| ev.velocity).sum();
             (sum / played.len() as f32).clamp(0.0, 1.0)
         };
-        let pulse_n = pulses_copy.len().min(3).max(1);
+        let pulse_n = pulses_copy.len().clamp(1, 3);
         let pulse_mean = pulses_copy.iter().take(pulse_n).copied().sum::<f32>() / pulse_n as f32;
 
         // Swirl input and energy (no RefCell borrow active)
@@ -125,18 +126,7 @@ impl<'a> FrameContext<'a> {
         self.update_swirl(uv, dt_sec, mouse_down, gesture_energy, gesture_spin);
 
         // Global FX modulation
-        apply_global_fx_swirl(
-            &self.reverb_wet,
-            &self.delay_wet,
-            &self.delay_feedback,
-            &self.sat_pre,
-            &self.sat_wet,
-            &self.sat_dry,
-            self.swirl_energy,
-            gesture_flash,
-            uv,
-            audio_time,
-        );
+        self.apply_global_fx_swirl(gesture_flash, uv, audio_time);
 
         // Per-voice audio positioning and sends
         let voice_positions_snapshot: Vec<Vec3> = {
@@ -147,23 +137,14 @@ impl<'a> FrameContext<'a> {
         if self.visual_voice_positions.len() != voice_positions_snapshot.len() {
             self.visual_voice_positions = voice_positions_snapshot.clone();
         }
-        for i in 0..self.voice_panners.len() {
-            let pos = voice_positions_snapshot[i];
-            ramp(
-                &self.voice_panners[i].position_x(),
-                pos.x as f32,
-                audio_time,
-            );
-            ramp(
-                &self.voice_panners[i].position_y(),
-                pos.y as f32,
-                audio_time,
-            );
-            ramp(
-                &self.voice_panners[i].position_z(),
-                pos.z as f32,
-                audio_time,
-            );
+        for (i, &pos) in voice_positions_snapshot
+            .iter()
+            .enumerate()
+            .take(self.voice_panners.len())
+        {
+            ramp(&self.voice_panners[i].position_x(), pos.x, audio_time);
+            ramp(&self.voice_panners[i].position_y(), pos.y, audio_time);
+            ramp(&self.voice_panners[i].position_z(), pos.z, audio_time);
             let dist = (pos.x * pos.x + pos.z * pos.z).sqrt();
             let mut d_amt = (D_SEND_BASE + D_SEND_SPAN * pos.x.abs().min(1.0)).clamp(0.0, 1.0);
             let mut r_amt = (R_SEND_BASE
@@ -174,8 +155,7 @@ impl<'a> FrameContext<'a> {
             r_amt = (r_amt * boost).clamp(0.0, R_SEND_CLAMP_MAX);
             ramp(&self.delay_sends[i].gain(), d_amt, audio_time);
             ramp(&self.reverb_sends[i].gain(), r_amt, audio_time);
-            let lvl = (LEVEL_BASE + LEVEL_SPAN * (1.0 - (dist / DIST_NORM_DIVISOR).clamp(0.0, 1.0)))
-                as f32;
+            let lvl = LEVEL_BASE + LEVEL_SPAN * (1.0 - (dist / DIST_NORM_DIVISOR).clamp(0.0, 1.0));
             ramp(&self.voice_gains[i].gain(), lvl, audio_time);
         }
 
@@ -241,12 +221,12 @@ impl<'a> FrameContext<'a> {
         let voice_step_limit =
             ((0.70 + 0.95 * self.audio_visual_energy + 0.40 * self.swirl_energy) * dt_sec)
                 .max(0.010);
-        for i in 0..self.visual_voice_positions.len() {
-            self.visual_voice_positions[i] = slew_towards_vec3(
-                self.visual_voice_positions[i],
-                voice_positions_snapshot[i],
-                voice_step_limit,
-            );
+        for (visual, &target) in self
+            .visual_voice_positions
+            .iter_mut()
+            .zip(voice_positions_snapshot.iter())
+        {
+            *visual = slew_towards_vec3(*visual, target, voice_step_limit);
         }
 
         // Camera + listener
@@ -295,6 +275,7 @@ impl<'a> FrameContext<'a> {
             };
             g.set_touches(touch_points, touch_count, touch_energy);
             g.set_forced_scale(self.render_forced_scale.get());
+            g.set_profiling_enabled(self.render_profiling.get());
             g.resize_if_needed(w, h);
             let pulse_energy_snapshot: Vec<f32> = {
                 let pulses_ref = self.pulses.borrow();
@@ -315,6 +296,9 @@ impl<'a> FrameContext<'a> {
                     snap.canvas_width = canvas_width;
                     snap.canvas_height = canvas_height;
                     snap.frames = snap.frames.wrapping_add(1);
+                    snap.timestamp_supported = g.timestamp_supported();
+                    snap.profiling = g.profiling_enabled();
+                    snap.gpu_pass_ms = g.gpu_pass_timings_ms();
                 }
                 render::RenderOutcome::Skipped => {}
                 // Swapchain lost/outdated (GPU reset, tab restore): reconfigure and
@@ -353,14 +337,18 @@ impl<'a> FrameContext<'a> {
                 audio::trigger_one_shot(
                     &self.audio_ctx,
                     audio_now,
-                    waveforms[ev.voice_index],
-                    ev.frequency_hz,
-                    ev.velocity,
-                    ev.duration_sec as f64,
-                    ev.start_time,
-                    &self.voice_gains[ev.voice_index],
-                    &self.delay_sends[ev.voice_index],
-                    &self.reverb_sends[ev.voice_index],
+                    audio::OneShotNote {
+                        waveform: waveforms[ev.voice_index],
+                        frequency: ev.frequency_hz,
+                        velocity: ev.velocity,
+                        duration_sec: ev.duration_sec as f64,
+                        start_time: ev.start_time,
+                    },
+                    audio::VoiceBus {
+                        voice_gain: &self.voice_gains[ev.voice_index],
+                        delay_send: &self.delay_sends[ev.voice_index],
+                        reverb_send: &self.reverb_sends[ev.voice_index],
+                    },
                 );
                 self.pending_visuals.push(PendingVisual {
                     time: ev.start_time,
@@ -419,27 +407,60 @@ impl<'a> FrameContext<'a> {
             + SWIRL_ENERGY_BLEND_ALPHA * target;
         self.prev_uv = uv;
     }
+
+    fn apply_global_fx_swirl(&self, gesture_flash: f32, uv: [f32; 2], now: f64) {
+        ramp(
+            &self.reverb_wet.gain(),
+            (FX_REVERB_BASE + FX_REVERB_SPAN * self.swirl_energy + 0.10 * gesture_flash)
+                .clamp(0.0, 1.0),
+            now,
+        );
+        let echo = ((uv[0] - uv[1]).abs() * 0.85 + (uv[0] * uv[1]).sqrt() * 0.15).clamp(0.0, 1.0);
+        let delay_wet_val = (FX_DELAY_WET_BASE
+            + FX_DELAY_WET_SWIRL * self.swirl_energy
+            + FX_DELAY_WET_ECHO * echo
+            + 0.12 * gesture_flash)
+            .clamp(0.0, 1.0);
+        let delay_fb_val = (FX_DELAY_FB_BASE
+            + FX_DELAY_FB_SWIRL * self.swirl_energy
+            + FX_DELAY_FB_ECHO * echo
+            + 0.06 * gesture_flash)
+            .clamp(0.0, 0.95);
+        ramp(&self.delay_wet.gain(), delay_wet_val, now);
+        ramp(&self.delay_feedback.gain(), delay_fb_val, now);
+        let fizz =
+            (0.62 * self.swirl_energy + 0.25 * (uv[0] * (1.0 - uv[1])) + 0.18 * gesture_flash)
+                .clamp(0.0, 1.0);
+        let drive = (FX_SAT_DRIVE_MIN + (FX_SAT_DRIVE_MAX - FX_SAT_DRIVE_MIN) * fizz)
+            .clamp(FX_SAT_DRIVE_MIN, FX_SAT_DRIVE_MAX);
+        ramp(&self.sat_pre.gain(), drive, now);
+        let wet = (FX_SAT_WET_BASE
+            + FX_SAT_WET_SPAN * (0.55 * fizz + 0.35 * self.swirl_energy + 0.22 * gesture_flash))
+            .clamp(0.0, 1.0);
+        ramp(&self.sat_wet.gain(), wet, now);
+        ramp(&self.sat_dry.gain(), 1.0 - wet, now);
+    }
 }
 
 #[inline]
 fn smooth_pulses(pulses: &mut [f32], pulse_energy: &mut [f32; 3], dt_sec: f32) {
     let n = pulses.len().min(3);
     let energy_decay = (-dt_sec * PULSE_ENERGY_DECAY_PER_SEC).exp();
-    for i in 0..n {
-        pulse_energy[i] *= energy_decay;
+    for energy in pulse_energy.iter_mut().take(n) {
+        *energy *= energy_decay;
     }
     let tau_up = PULSE_RISE_TAU_SEC;
     let tau_down = PULSE_FALL_TAU_SEC;
     let alpha_up = 1.0 - (-dt_sec / tau_up).exp();
     let alpha_down = 1.0 - (-dt_sec / tau_down).exp();
-    for i in 0..n {
-        let target = pulse_energy[i].clamp(0.0, 1.5);
-        let alpha = if target > pulses[i] {
+    for (pulse, &energy) in pulses.iter_mut().zip(pulse_energy.iter()).take(n) {
+        let target = energy.clamp(0.0, 1.5);
+        let alpha = if target > *pulse {
             alpha_up
         } else {
             alpha_down
         };
-        pulses[i] += (target - pulses[i]) * alpha;
+        *pulse += (target - *pulse) * alpha;
     }
 }
 
@@ -468,10 +489,11 @@ fn slew_towards_vec3(current: Vec3, target: Vec3, max_step: f32) -> Vec3 {
 pub async fn init_gpu(
     canvas: &web::HtmlCanvasElement,
     forced_scale: Option<f32>,
+    initial_profiling: bool,
 ) -> Option<render::GpuState<'static>> {
     // leak a canvas clone to satisfy 'static lifetime for surface
     let leaked_canvas = Box::leak(Box::new(canvas.clone()));
-    match render::GpuState::new(leaked_canvas, CAMERA_Z, forced_scale).await {
+    match render::GpuState::new(leaked_canvas, CAMERA_Z, forced_scale, initial_profiling).await {
         Ok(g) => {
             log::info!("WebGPU initialized successfully");
             Some(g)
@@ -492,8 +514,10 @@ pub async fn init_gpu(
     }
 }
 
+type RafCallbackSlot = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+
 pub fn start_loop(frame_ctx: Rc<RefCell<FrameContext<'static>>>) {
-    let tick: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+    let tick: RafCallbackSlot = Rc::new(RefCell::new(None));
     let tick_clone = tick.clone();
     let frame_ctx_tick = frame_ctx.clone();
     *tick.borrow_mut() = Some(Closure::wrap(Box::new(move || {
@@ -560,50 +584,8 @@ fn ramp(param: &web::AudioParam, value: f32, now: f64) {
     _ = param.set_target_at_time(value, now, AUDIO_SMOOTH_SEC);
 }
 
-fn apply_global_fx_swirl(
-    reverb_wet: &web::GainNode,
-    delay_wet: &web::GainNode,
-    delay_feedback: &web::GainNode,
-    sat_pre: &web::GainNode,
-    sat_wet: &web::GainNode,
-    sat_dry: &web::GainNode,
-    swirl_energy: f32,
-    gesture_flash: f32,
-    uv: [f32; 2],
-    now: f64,
-) {
-    ramp(
-        &reverb_wet.gain(),
-        (FX_REVERB_BASE + FX_REVERB_SPAN * swirl_energy + 0.10 * gesture_flash).clamp(0.0, 1.0),
-        now,
-    );
-    let echo = ((uv[0] - uv[1]).abs() * 0.85 + (uv[0] * uv[1]).sqrt() * 0.15).clamp(0.0, 1.0);
-    let delay_wet_val = (FX_DELAY_WET_BASE
-        + FX_DELAY_WET_SWIRL * swirl_energy
-        + FX_DELAY_WET_ECHO * echo
-        + 0.12 * gesture_flash)
-        .clamp(0.0, 1.0);
-    let delay_fb_val = (FX_DELAY_FB_BASE
-        + FX_DELAY_FB_SWIRL * swirl_energy
-        + FX_DELAY_FB_ECHO * echo
-        + 0.06 * gesture_flash)
-        .clamp(0.0, 0.95);
-    ramp(&delay_wet.gain(), delay_wet_val, now);
-    ramp(&delay_feedback.gain(), delay_fb_val, now);
-    let fizz = (0.62 * swirl_energy + 0.25 * (uv[0] * (1.0 - uv[1])) + 0.18 * gesture_flash)
-        .clamp(0.0, 1.0);
-    let drive = (FX_SAT_DRIVE_MIN + (FX_SAT_DRIVE_MAX - FX_SAT_DRIVE_MIN) * fizz)
-        .clamp(FX_SAT_DRIVE_MIN, FX_SAT_DRIVE_MAX);
-    ramp(&sat_pre.gain(), drive, now);
-    let wet = (FX_SAT_WET_BASE
-        + FX_SAT_WET_SPAN * (0.55 * fizz + 0.35 * swirl_energy + 0.22 * gesture_flash))
-        .clamp(0.0, 1.0);
-    ramp(&sat_wet.gain(), wet, now);
-    ramp(&sat_dry.gain(), 1.0 - wet, now);
-}
-
 fn update_listener_to_camera(listener: &web::AudioListener, cam_eye: Vec3, cam_target: Vec3) {
     let fwd = (cam_target - cam_eye).normalize();
     listener.set_position(cam_eye.x as f64, cam_eye.y as f64, cam_eye.z as f64);
-    _ = listener.set_orientation(fwd.x as f64, fwd.y as f64, fwd.z as f64, 0.0, 1.0, 0.0);
+    listener.set_orientation(fwd.x as f64, fwd.y as f64, fwd.z as f64, 0.0, 1.0, 0.0);
 }

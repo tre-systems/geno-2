@@ -229,9 +229,11 @@ pub fn perf_flare(u: f32, v: f32) {
         audio::emit_flare_chord(
             &perf.audio_ctx,
             &eng,
-            &perf.voice_gains,
-            &perf.delay_sends,
-            &perf.reverb_sends,
+            audio::VoiceBuses {
+                voice_gains: &perf.voice_gains,
+                delay_sends: &perf.delay_sends,
+                reverb_sends: &perf.reverb_sends,
+            },
             u.clamp(0.0, 1.0),
             v.clamp(0.0, 1.0),
         );
@@ -240,16 +242,17 @@ pub fn perf_flare(u: f32, v: f32) {
 
 /// Fire the performer's carve drag-release arpeggio locally (audio only).
 #[wasm_bindgen]
-pub fn perf_carve(u: f32, v: f32, motion_n: f32, angle01: f32) {
+pub fn perf_carve(_u: f32, v: f32, motion_n: f32, angle01: f32) {
     with_perf(|perf| {
         let eng = perf.engine.borrow();
         audio::emit_carve_chord(
             &perf.audio_ctx,
             &eng,
-            &perf.voice_gains,
-            &perf.delay_sends,
-            &perf.reverb_sends,
-            u.clamp(0.0, 1.0),
+            audio::VoiceBuses {
+                voice_gains: &perf.voice_gains,
+                delay_sends: &perf.delay_sends,
+                reverb_sends: &perf.reverb_sends,
+            },
             v.clamp(0.0, 1.0),
             motion_n.clamp(0.0, 1.0),
             angle01.clamp(0.0, 1.0),

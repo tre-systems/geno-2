@@ -1,9 +1,11 @@
+use crate::render_profile::PassTimingsMs;
 use crate::render_scale::RenderScaleController;
 use glam::Vec3;
 use web_sys as web;
 
 mod helpers;
 mod post;
+mod profiler;
 mod targets;
 mod waves;
 
@@ -57,6 +59,9 @@ pub struct GpuState<'a> {
     width: u32,
     height: u32,
     scale_ctrl: RenderScaleController,
+    timestamp_supported: bool,
+    profiling_enabled: bool,
+    profiler: Option<profiler::GpuProfiler>,
     clear_color: wgpu::Color,
     cam_eye: Vec3,
     cam_target: Vec3,
@@ -79,6 +84,7 @@ impl<'a> GpuState<'a> {
         canvas: &'a web::HtmlCanvasElement,
         camera_z: f32,
         forced_scale: Option<f32>,
+        initial_profiling: bool,
     ) -> anyhow::Result<Self> {
         let width = canvas.width();
         let height = canvas.height();
@@ -104,27 +110,58 @@ impl<'a> GpuState<'a> {
                      - Graphics drivers not compatible with WebGPU"
                 )
             })?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::empty(),
-                // Use default limits on web to avoid passing unknown fields to older WebGPU impls
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                label: None,
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to create WebGPU device: {:?}\n\
-                     This could indicate:\n\
-                     - Insufficient GPU memory\n\
-                     - Requested features not supported\n\
-                     - GPU driver issues",
-                    e
-                )
-            })?;
+        let request_with_features = |features: wgpu::Features| wgpu::DeviceDescriptor {
+            required_features: features,
+            // Use default limits on web to avoid passing unknown fields to older WebGPU impls
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            experimental_features: wgpu::ExperimentalFeatures::default(),
+            label: None,
+            trace: wgpu::Trace::Off,
+        };
+        let wants_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let (device, queue) = if wants_timestamps {
+            match adapter
+                .request_device(&request_with_features(wgpu::Features::TIMESTAMP_QUERY))
+                .await
+            {
+                Ok(pair) => pair,
+                Err(_) => adapter
+                    .request_device(&request_with_features(wgpu::Features::empty()))
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "Failed to create WebGPU device: {:?}\n\
+                             This could indicate:\n\
+                             - Insufficient GPU memory\n\
+                             - Requested features not supported\n\
+                             - GPU driver issues",
+                            e
+                        )
+                    })?,
+            }
+        } else {
+            adapter
+                .request_device(&request_with_features(wgpu::Features::empty()))
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to create WebGPU device: {:?}\n\
+                         This could indicate:\n\
+                         - Insufficient GPU memory\n\
+                         - Requested features not supported\n\
+                         - GPU driver issues",
+                        e
+                    )
+                })?
+        };
+        let timestamp_supported = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let profiling_enabled = initial_profiling && timestamp_supported;
+        let profiler = if profiling_enabled {
+            Some(profiler::GpuProfiler::new(&device, &queue))
+        } else {
+            None
+        };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -200,6 +237,9 @@ impl<'a> GpuState<'a> {
             width,
             height,
             scale_ctrl,
+            timestamp_supported,
+            profiling_enabled,
+            profiler,
             clear_color: wgpu::Color {
                 r: 0.014,
                 g: 0.018,
@@ -265,6 +305,35 @@ impl<'a> GpuState<'a> {
 
     pub fn set_forced_scale(&mut self, forced: Option<f32>) {
         self.scale_ctrl.set_forced_scale(forced);
+    }
+
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        if enabled && self.timestamp_supported {
+            self.profiling_enabled = true;
+            if self.profiler.is_none() {
+                self.profiler = Some(profiler::GpuProfiler::new(&self.device, &self.queue));
+            }
+        } else {
+            self.profiling_enabled = false;
+        }
+    }
+
+    pub fn timestamp_supported(&self) -> bool {
+        self.timestamp_supported
+    }
+
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling_enabled
+    }
+
+    pub fn gpu_pass_timings_ms(&self) -> Option<PassTimingsMs> {
+        if self.profiling_enabled {
+            self.profiler
+                .as_ref()
+                .and_then(profiler::GpuProfiler::latest)
+        } else {
+            None
+        }
     }
 
     pub fn render_scale(&self) -> f32 {
@@ -350,6 +419,20 @@ impl<'a> GpuState<'a> {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("encoder"),
             });
+        let record_timestamps = if self.profiling_enabled {
+            self.profiler
+                .as_mut()
+                .is_some_and(profiler::GpuProfiler::begin_frame)
+        } else {
+            false
+        };
+        let ts_writes = |pass_idx: u32| {
+            if record_timestamps {
+                self.profiler.as_ref().map(|p| p.pass_writes(pass_idx))
+            } else {
+                None
+            }
+        };
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene_pass"),
@@ -363,7 +446,7 @@ impl<'a> GpuState<'a> {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: ts_writes(0),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -454,6 +537,7 @@ impl<'a> GpuState<'a> {
                 bg0: &self.bg_hdr,
                 dynamic_offset: offset_base,
                 bg1: None,
+                timestamp_writes: ts_writes(1),
             },
         );
 
@@ -468,6 +552,7 @@ impl<'a> GpuState<'a> {
                 bg0: &self.bg_from_bloom_a,
                 dynamic_offset: offset_blur_h,
                 bg1: None,
+                timestamp_writes: ts_writes(2),
             },
         );
 
@@ -482,6 +567,7 @@ impl<'a> GpuState<'a> {
                 bg0: &self.bg_from_bloom_b,
                 dynamic_offset: offset_blur_v,
                 bg1: None,
+                timestamp_writes: ts_writes(3),
             },
         );
 
@@ -496,10 +582,22 @@ impl<'a> GpuState<'a> {
                 bg0: &self.bg_hdr,
                 dynamic_offset: offset_base,
                 bg1: Some(&self.bg_bloom_a_only),
+                timestamp_writes: ts_writes(4),
             },
         );
 
+        if record_timestamps {
+            if let Some(prof) = &self.profiler {
+                prof.resolve(&mut encoder);
+            }
+        }
+
         self.queue.submit(Some(encoder.finish()));
+        if record_timestamps {
+            if let Some(prof) = &self.profiler {
+                prof.start_readback();
+            }
+        }
         frame.present();
         RenderOutcome::Presented
     }

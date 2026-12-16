@@ -10,7 +10,7 @@ use wasm_bindgen::JsCast;
 use web_sys as web;
 
 thread_local! {
-    static MASTER_UNMUTED_GAIN: RefCell<Option<f32>> = RefCell::new(None);
+    static MASTER_UNMUTED_GAIN: RefCell<Option<f32>> = const { RefCell::new(None) };
 }
 
 /// Update the hint overlay after engine parameter changes
@@ -53,7 +53,6 @@ pub fn handle_global_keydown(
         "p" | "P" => {
             engine.borrow_mut().params.scale = C_MAJOR_PENTATONIC;
             update_hint_after_change(engine);
-            return;
         }
         "r" | "R" => {
             let voice_len = engine.borrow().voices.len();
@@ -103,11 +102,11 @@ pub fn handle_global_keydown(
                     .with(|state| state.borrow_mut().take())
                     .unwrap_or(0.25)
                     .clamp(0.0, 1.0);
-                _ = master_gain.gain().set_value(restored);
+                master_gain.gain().set_value(restored);
                 log::info!("[keys] master muted=false");
             } else {
                 MASTER_UNMUTED_GAIN.with(|state| *state.borrow_mut() = Some(current_gain));
-                _ = master_gain.gain().set_value(0.0);
+                master_gain.gain().set_value(0.0);
                 log::info!("[keys] master muted=true");
             }
             ev.prevent_default();
@@ -142,7 +141,7 @@ pub fn handle_global_keydown(
             if let Some(win) = web::window() {
                 if let Some(doc) = win.document() {
                     if doc.fullscreen_element().is_some() {
-                        _ = doc.exit_fullscreen();
+                        doc.exit_fullscreen();
                     } else {
                         _ = canvas.request_fullscreen();
                     }
@@ -153,18 +152,18 @@ pub fn handle_global_keydown(
         "Escape" => {
             if let Some(win) = web::window() {
                 if let Some(doc) = win.document() {
-                    _ = doc.exit_fullscreen();
+                    doc.exit_fullscreen();
                 }
             }
         }
         "ArrowUp" => {
             let v = master_gain.gain().value();
-            _ = master_gain.gain().set_value((v + 0.05).min(1.0));
+            master_gain.gain().set_value((v + 0.05).min(1.0));
             ev.prevent_default();
         }
         "ArrowDown" => {
             let v = master_gain.gain().value();
-            _ = master_gain.gain().set_value((v - 0.05).max(0.0));
+            master_gain.gain().set_value((v - 0.05).max(0.0));
             ev.prevent_default();
         }
         _ => {}

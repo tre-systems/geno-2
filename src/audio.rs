@@ -236,9 +236,9 @@ pub fn build_fx_buses(audio_ctx: &web::BaseAudioContext) -> anyhow::Result<FxBus
     {
         let sr = audio_ctx.sample_rate();
         let seconds = REVERB_SECONDS;
-        let len = (sr as f32 * seconds) as u32;
+        let len = (sr * seconds) as u32;
         if let Ok(ir) = audio_ctx.create_buffer(2, len, sr) {
-            let dt = 1.0_f32 / sr as f32;
+            let dt = 1.0_f32 / sr;
             for ch in 0..2 {
                 let mut buf: Vec<f32> = vec![0.0; len as usize];
                 let mut t = 0.0_f32;
@@ -252,14 +252,14 @@ pub fn build_fx_buses(audio_ctx: &web::BaseAudioContext) -> anyhow::Result<FxBus
                     seed ^= seed << 13;
                     seed ^= seed >> 17;
                     seed ^= seed << 5;
-                    let n = (seed as f32 / std::u32::MAX as f32) * 2.0 - 1.0;
+                    let n = (seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
                     // Faster decay with soft early emphasis
                     let decay = (-t / REVERB_DECAY_TAU).exp();
                     let early = (1.0 - (t / REVERB_EARLY_WINDOW_SEC)).clamp(0.0, 1.0);
                     *sample = n * decay * (REVERB_LATE_MIX + REVERB_EARLY_MIX * early);
                     t += dt;
                 }
-                _ = ir.copy_to_channel(&mut buf, ch as i32);
+                _ = ir.copy_to_channel(&buf, ch);
             }
             reverb.set_buffer(Some(&ir));
         }
@@ -313,18 +313,38 @@ pub fn reset_voice_pool() {
     ACTIVE_VOICE_ENDS.with(|ends| ends.borrow_mut().clear());
 }
 
+/// Target bus nodes for a single voice's one-shot note.
+#[derive(Clone, Copy)]
+pub struct VoiceBus<'a> {
+    pub voice_gain: &'a web::GainNode,
+    pub delay_send: &'a web::GainNode,
+    pub reverb_send: &'a web::GainNode,
+}
+
+/// Parameters for scheduling one synthesized note on a voice bus.
+#[derive(Clone, Copy)]
+pub struct OneShotNote {
+    pub waveform: Waveform,
+    pub frequency: Frequency,
+    pub velocity: f32,
+    pub duration_sec: f64,
+    pub start_time: f64,
+}
+
+/// Parallel slices of per-voice output buses used by multi-voice gesture chords.
+#[derive(Clone, Copy)]
+pub struct VoiceBuses<'a> {
+    pub voice_gains: &'a [web::GainNode],
+    pub delay_sends: &'a [web::GainNode],
+    pub reverb_sends: &'a [web::GainNode],
+}
+
 // Fire a simple one-shot oscillator routed through a voice's gain and sends
 pub fn trigger_one_shot(
     audio_ctx: &web::BaseAudioContext,
     now: f64,
-    waveform: Waveform,
-    frequency: Frequency,
-    velocity: f32,
-    duration_sec: f64,
-    start_time: f64,
-    voice_gain: &web::GainNode,
-    delay_send: &web::GainNode,
-    reverb_send: &web::GainNode,
+    note: OneShotNote,
+    bus: VoiceBus<'_>,
 ) {
     // Polyphony cap: prune voices that have finished, then drop this note if
     // we're maxed out — a frantic gesture burst can't spawn unbounded oscillators.
@@ -336,23 +356,23 @@ pub fn trigger_one_shot(
     if at_cap {
         return;
     }
-    let frequency_hz = frequency.hz();
+    let frequency_hz = note.frequency.hz();
     let src_main = match web::OscillatorNode::new(audio_ctx) {
         Ok(s) => s,
         Err(_) => return,
     };
     let src_chorus = web::OscillatorNode::new(audio_ctx).ok();
 
-    src_main.set_type(osc_type(waveform));
+    src_main.set_type(osc_type(note.waveform));
     if let Some(chorus) = &src_chorus {
-        chorus.set_type(osc_type(waveform));
+        chorus.set_type(osc_type(note.waveform));
     }
 
     if let Ok(g) = web::GainNode::new(audio_ctx) {
         g.gain().set_value(0.0);
         // Honour the scheduled start time; never schedule in the past.
-        let t0 = start_time.max(now + NOTE_MIN_LEAD_SEC);
-        let profile = synth_profile(waveform);
+        let t0 = note.start_time.max(now + NOTE_MIN_LEAD_SEC);
+        let profile = synth_profile(note.waveform);
         _ = src_main
             .frequency()
             .set_value_at_time(frequency_hz * profile.glide_mul, t0);
@@ -371,18 +391,18 @@ pub fn trigger_one_shot(
             );
         }
 
-        let sustain_t =
-            (t0 + duration_sec * NOTE_SUSTAIN_FRAC).min(t0 + duration_sec - NOTE_SUSTAIN_GUARD_SEC);
-        let end_t = t0 + duration_sec + profile.release_tail_sec;
+        let sustain_t = (t0 + note.duration_sec * NOTE_SUSTAIN_FRAC)
+            .min(t0 + note.duration_sec - NOTE_SUSTAIN_GUARD_SEC);
+        let end_t = t0 + note.duration_sec + profile.release_tail_sec;
         ACTIVE_VOICE_ENDS.with(|ends| ends.borrow_mut().push(end_t + NOTE_VOICE_END_PAD_SEC));
 
         _ = g.gain().set_value_at_time(NOTE_START_GAIN, t0);
         _ = g
             .gain()
-            .linear_ramp_to_value_at_time(velocity * NOTE_PEAK_GAIN, t0 + profile.attack_sec);
+            .linear_ramp_to_value_at_time(note.velocity * NOTE_PEAK_GAIN, t0 + profile.attack_sec);
         _ = g
             .gain()
-            .linear_ramp_to_value_at_time(velocity * profile.sustain_level, sustain_t);
+            .linear_ramp_to_value_at_time(note.velocity * profile.sustain_level, sustain_t);
         _ = g
             .gain()
             .exponential_ramp_to_value_at_time(NOTE_RELEASE_GAIN, end_t);
@@ -391,9 +411,9 @@ pub fn trigger_one_shot(
         if let Some(chorus) = &src_chorus {
             _ = chorus.connect_with_audio_node(&g);
         }
-        _ = g.connect_with_audio_node(voice_gain);
-        _ = g.connect_with_audio_node(delay_send);
-        _ = g.connect_with_audio_node(reverb_send);
+        _ = g.connect_with_audio_node(bus.voice_gain);
+        _ = g.connect_with_audio_node(bus.delay_send);
+        _ = g.connect_with_audio_node(bus.reverb_send);
 
         _ = src_main.start_with_when(t0);
         if let Some(chorus) = &src_chorus {
@@ -439,9 +459,9 @@ pub fn wire_voices(
         panner.set_distance_model(web::DistanceModelType::Inverse);
         panner.set_ref_distance(PANNER_REF_DISTANCE);
         panner.set_max_distance(PANNER_MAX_DISTANCE);
-        panner.position_x().set_value(pos.x as f32);
-        panner.position_y().set_value(pos.y as f32);
-        panner.position_z().set_value(pos.z as f32);
+        panner.position_x().set_value(pos.x);
+        panner.position_y().set_value(pos.y);
+        panner.position_z().set_value(pos.z);
 
         let gain = create_gain(audio_ctx, 0.0, "Voice gain")?;
         _ = gain.connect_with_audio_node(&panner);
@@ -477,9 +497,7 @@ pub fn wire_voices(
 pub fn emit_flare_chord(
     audio_ctx: &web::AudioContext,
     engine: &MusicEngine,
-    voice_gains: &[web::GainNode],
-    delay_sends: &[web::GainNode],
-    reverb_sends: &[web::GainNode],
+    buses: VoiceBuses<'_>,
     uvx: f32,
     uvy: f32,
 ) {
@@ -487,7 +505,7 @@ pub fn emit_flare_chord(
         FLARE_BASE_MIDI_OFFSET + uvx * FLARE_UVX_MIDI_SPAN + (0.5 - uvy) * FLARE_UVY_MIDI_SPAN;
     let duration_base = FLARE_DURATION_BASE_SEC + FLARE_DURATION_UVY_SPAN_SEC * (1.0 - uvy as f64);
     let now = audio_ctx.current_time();
-    let voice_len = voice_gains.len().max(1);
+    let voice_len = buses.voice_gains.len().max(1);
     for (i, step) in FLARE_STEPS.iter().enumerate() {
         let vi = i % voice_len;
         let wf = engine.configs[vi % engine.configs.len()].waveform;
@@ -498,14 +516,18 @@ pub fn emit_flare_chord(
         trigger_one_shot(
             audio_ctx,
             now,
-            wf,
-            freq,
-            vel,
-            dur,
-            now,
-            &voice_gains[vi],
-            &delay_sends[vi],
-            &reverb_sends[vi],
+            OneShotNote {
+                waveform: wf,
+                frequency: freq,
+                velocity: vel,
+                duration_sec: dur,
+                start_time: now,
+            },
+            VoiceBus {
+                voice_gain: &buses.voice_gains[vi],
+                delay_send: &buses.delay_sends[vi],
+                reverb_send: &buses.reverb_sends[vi],
+            },
         );
     }
 }
@@ -515,10 +537,7 @@ pub fn emit_flare_chord(
 pub fn emit_carve_chord(
     audio_ctx: &web::AudioContext,
     engine: &MusicEngine,
-    voice_gains: &[web::GainNode],
-    delay_sends: &[web::GainNode],
-    reverb_sends: &[web::GainNode],
-    _uvx: f32,
+    buses: VoiceBuses<'_>,
     uvy: f32,
     motion_n: f32,
     angle01: f32,
@@ -527,7 +546,7 @@ pub fn emit_carve_chord(
         + angle01 * CARVE_ANGLE_MIDI_SPAN
         + (0.5 - uvy) * CARVE_UVY_MIDI_SPAN;
     let now = audio_ctx.current_time();
-    let voice_len = voice_gains.len().max(1);
+    let voice_len = buses.voice_gains.len().max(1);
     for (i, interval) in CARVE_ACCENTS.iter().enumerate() {
         let vi = i % voice_len;
         let wf = engine.configs[vi % engine.configs.len()].waveform;
@@ -540,14 +559,18 @@ pub fn emit_carve_chord(
         trigger_one_shot(
             audio_ctx,
             now,
-            wf,
-            freq,
-            vel,
-            dur,
-            now,
-            &voice_gains[vi],
-            &delay_sends[vi],
-            &reverb_sends[vi],
+            OneShotNote {
+                waveform: wf,
+                frequency: freq,
+                velocity: vel,
+                duration_sec: dur,
+                start_time: now,
+            },
+            VoiceBus {
+                voice_gain: &buses.voice_gains[vi],
+                delay_send: &buses.delay_sends[vi],
+                reverb_send: &buses.reverb_sends[vi],
+            },
         );
     }
 }

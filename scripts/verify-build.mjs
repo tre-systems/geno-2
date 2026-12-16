@@ -29,6 +29,9 @@ const forbiddenFiles = [
   "pkg/package.json",
 ];
 const textExtensions = new Set(["", ".css", ".html", ".js", ".json", ".svg", ".txt", ".xml"]);
+// Keep the release WASM payload lean so first-load latency stays low and
+// accidental dependency bloat fails the build.
+const MAX_WASM_BYTES = 400 * 1024;
 
 if (!existsSync(outDir) || !statSync(outDir).isDirectory()) {
   console.error(`verify-build: deploy root does not exist: ${outDir}`);
@@ -104,6 +107,7 @@ if (!sitemap.includes("<loc>https://geno-2.tre.systems/</loc>")) {
   errors.push("sitemap.xml does not contain the canonical root URL");
 }
 verifyPng("social-preview.png", 902, 607);
+const wasmBytes = verifyWasmBudget("pkg/app_web_bg.wasm", MAX_WASM_BYTES);
 
 if (errors.length) {
   console.error("verify-build failed:");
@@ -111,7 +115,11 @@ if (errors.length) {
   process.exit(1);
 }
 
-console.log(`verify-build: ${requiredFiles.length} production artifacts and policies verified`);
+const wasmKiB = (wasmBytes / 1024).toFixed(1);
+const budgetKiB = (MAX_WASM_BYTES / 1024).toFixed(0);
+console.log(
+  `verify-build: ${requiredFiles.length} production artifacts and policies verified (wasm ${wasmKiB} KiB / ${budgetKiB} KiB budget)`,
+);
 
 function requireArtifact(file) {
   const path = join(outDir, file);
@@ -138,6 +146,20 @@ function verifyPng(file, width, height) {
   if (actualWidth !== width || actualHeight !== height) {
     errors.push(`${file} is ${actualWidth}x${actualHeight}, expected ${width}x${height}`);
   }
+}
+
+function verifyWasmBudget(file, maxBytes) {
+  const path = join(outDir, file);
+  if (!existsSync(path)) return 0;
+  const bytes = statSync(path).size;
+  if (bytes === 0) {
+    errors.push(`${file} is empty`);
+  } else if (bytes > maxBytes) {
+    errors.push(
+      `${file} is ${(bytes / 1024).toFixed(1)} KiB, exceeding the ${(maxBytes / 1024).toFixed(0)} KiB size budget`,
+    );
+  }
+  return bytes;
 }
 
 function listFiles(dir) {

@@ -2,6 +2,7 @@ pub mod core;
 pub mod events;
 pub mod input;
 pub mod instrument;
+pub mod render_profile;
 pub mod render_scale;
 
 #[cfg(target_arch = "wasm32")]

@@ -507,6 +507,47 @@ async function runPass(mode, targetUrl) {
         },
         { timeout: 10000 }
       );
+
+      // Exercise optional GPU pass timestamp profiling cleanly.
+      const beforeProfile = await page.evaluate(() =>
+        JSON.parse(window.__geno.render_get_state())
+      );
+      await page.evaluate(() => window.__geno.render_set_profiling(true));
+      await page.waitForFunction(
+        (targetFrames) => {
+          const st = JSON.parse(window.__geno.render_get_state());
+          if (st.frames < targetFrames) return false;
+          return !st.timestampSupported || st.gpuPassMs !== null;
+        },
+        { timeout: 10000 },
+        beforeProfile.frames + 4
+      );
+      const profileState = await page.evaluate(() =>
+        JSON.parse(window.__geno.render_get_state())
+      );
+      if (profileState.timestampSupported) {
+        const p = profileState.gpuPassMs;
+        const fields = p
+          ? [p.scene, p.bright, p.blurH, p.blurV, p.composite, p.total]
+          : [];
+        if (
+          !profileState.profiling ||
+          !p ||
+          !fields.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+        ) {
+          throw new Error(
+            `invalid GPU timestamp profile state: ${JSON.stringify(profileState)}`
+          );
+        }
+        console.log("[gpu] verified timestamp profiling (ms):", p);
+      } else {
+        console.log("[gpu] adapter has no timestamp-query feature; profiling no-op verified");
+      }
+      await page.evaluate(() => window.__geno.render_set_profiling(false));
+      await page.waitForFunction(
+        () => JSON.parse(window.__geno.render_get_state()).profiling === false,
+        { timeout: 5000 }
+      );
     } else {
       if (gpuInitialized || !renderState.webGpuErrorVisible) {
         throw new Error(

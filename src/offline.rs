@@ -93,14 +93,18 @@ pub async fn render_audio_wav(
         audio::trigger_one_shot(
             base,
             ev.start_time,
-            waveforms[ev.voice_index],
-            ev.frequency_hz,
-            ev.velocity,
-            ev.duration_sec as f64,
-            ev.start_time,
-            &routing.voice_gains[ev.voice_index],
-            &routing.delay_sends[ev.voice_index],
-            &routing.reverb_sends[ev.voice_index],
+            audio::OneShotNote {
+                waveform: waveforms[ev.voice_index],
+                frequency: ev.frequency_hz,
+                velocity: ev.velocity,
+                duration_sec: ev.duration_sec as f64,
+                start_time: ev.start_time,
+            },
+            audio::VoiceBus {
+                voice_gain: &routing.voice_gains[ev.voice_index],
+                delay_send: &routing.delay_sends[ev.voice_index],
+                reverb_send: &routing.reverb_sends[ev.voice_index],
+            },
         );
     }
 

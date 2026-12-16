@@ -196,6 +196,7 @@ pub(crate) struct BlitPass<'a> {
     pub(crate) bg0: &'a wgpu::BindGroup,
     pub(crate) dynamic_offset: u32,
     pub(crate) bg1: Option<&'a wgpu::BindGroup>,
+    pub(crate) timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
 }
 
 pub(crate) fn blit(encoder: &mut wgpu::CommandEncoder, pass: BlitPass<'_>) {
@@ -211,7 +212,7 @@ pub(crate) fn blit(encoder: &mut wgpu::CommandEncoder, pass: BlitPass<'_>) {
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: pass.timestamp_writes,
         occlusion_query_set: None,
         multiview_mask: None,
     });

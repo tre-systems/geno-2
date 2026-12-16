@@ -687,10 +687,11 @@ fn wire_pointerup(w: &InputWiring) {
                 audio::emit_carve_chord(
                     &w.audio_ctx,
                     &eng,
-                    &w.voice_gains,
-                    &w.delay_sends,
-                    &w.reverb_sends,
-                    uvx,
+                    audio::VoiceBuses {
+                        voice_gains: &w.voice_gains,
+                        delay_sends: &w.delay_sends,
+                        reverb_sends: &w.reverb_sends,
+                    },
                     uvy,
                     motion_n,
                     angle01,
@@ -728,9 +729,11 @@ fn wire_pointerup(w: &InputWiring) {
                 audio::emit_flare_chord(
                     &w.audio_ctx,
                     &eng,
-                    &w.voice_gains,
-                    &w.delay_sends,
-                    &w.reverb_sends,
+                    audio::VoiceBuses {
+                        voice_gains: &w.voice_gains,
+                        delay_sends: &w.delay_sends,
+                        reverb_sends: &w.reverb_sends,
+                    },
                     uvx,
                     uvy,
                 );

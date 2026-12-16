@@ -5,6 +5,7 @@
 //! that `wasm_app` installed. Everything is a safe no-op until `install` runs.
 
 use crate::core::{scale_for_name, scale_name, Bpm, Cents, MusicEngine};
+use crate::render_profile::PassTimingsMs;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -21,6 +22,9 @@ pub struct RenderSnapshot {
     pub canvas_width: u32,
     pub canvas_height: u32,
     pub frames: u64,
+    pub timestamp_supported: bool,
+    pub profiling: bool,
+    pub gpu_pass_ms: Option<PassTimingsMs>,
 }
 
 struct Control {
@@ -29,6 +33,7 @@ struct Control {
     master_gain: web::GainNode,
     audio_ctx: web::AudioContext,
     render_forced_scale: Rc<Cell<Option<f32>>>,
+    render_profiling: Rc<Cell<bool>>,
     render_snapshot: Rc<RefCell<RenderSnapshot>>,
 }
 
@@ -44,6 +49,7 @@ pub fn install(
     master_gain: web::GainNode,
     audio_ctx: web::AudioContext,
     render_forced_scale: Rc<Cell<Option<f32>>>,
+    render_profiling: Rc<Cell<bool>>,
     render_snapshot: Rc<RefCell<RenderSnapshot>>,
 ) {
     CONTROL.with(|c| {
@@ -53,6 +59,7 @@ pub fn install(
             master_gain,
             audio_ctx,
             render_forced_scale,
+            render_profiling,
             render_snapshot,
         });
     });
@@ -116,7 +123,7 @@ pub fn control_set_paused(paused: bool) {
 #[wasm_bindgen]
 pub fn control_set_volume(value: f32) {
     with_control(|c| {
-        _ = c.master_gain.gain().set_value(value.clamp(0.0, 1.0));
+        c.master_gain.gain().set_value(value.clamp(0.0, 1.0));
     });
 }
 
@@ -158,7 +165,17 @@ pub fn render_set_scale(scale: Option<f32>) {
     });
 }
 
-/// Current adaptive renderer metrics as JSON (scale, EMA frame time, HDR/canvas size).
+/// Enable or disable optional WebGPU pass timestamp profiling (requires
+/// adapter `TIMESTAMP_QUERY` support; no-op when unsupported).
+#[wasm_bindgen]
+pub fn render_set_profiling(enabled: bool) {
+    with_control(|c| {
+        c.render_profiling.set(enabled);
+    });
+}
+
+/// Current adaptive renderer metrics as JSON (scale, EMA frame time, HDR/canvas size,
+/// and optional per-pass GPU timestamp durations in ms).
 #[wasm_bindgen]
 pub fn render_get_state() -> String {
     let mut out = String::from("{\"active\":false}");
@@ -168,8 +185,15 @@ pub fn render_get_state() -> String {
             Some(v) => format!("{v:.3}"),
             None => String::from("null"),
         };
+        let gpu_pass_ms = match s.gpu_pass_ms {
+            Some(p) => format!(
+                "{{\"scene\":{:.3},\"bright\":{:.3},\"blurH\":{:.3},\"blurV\":{:.3},\"composite\":{:.3},\"total\":{:.3}}}",
+                p.scene, p.bright, p.blur_h, p.blur_v, p.composite, p.total
+            ),
+            None => String::from("null"),
+        };
         out = format!(
-            "{{\"active\":{},\"scale\":{:.3},\"forcedScale\":{},\"emaMs\":{:.2},\"hdrWidth\":{},\"hdrHeight\":{},\"canvasWidth\":{},\"canvasHeight\":{},\"frames\":{}}}",
+            "{{\"active\":{},\"scale\":{:.3},\"forcedScale\":{},\"emaMs\":{:.2},\"hdrWidth\":{},\"hdrHeight\":{},\"canvasWidth\":{},\"canvasHeight\":{},\"frames\":{},\"timestampSupported\":{},\"profiling\":{},\"gpuPassMs\":{}}}",
             s.active,
             s.scale,
             forced,
@@ -178,7 +202,10 @@ pub fn render_get_state() -> String {
             s.hdr_height,
             s.canvas_width,
             s.canvas_height,
-            s.frames
+            s.frames,
+            s.timestamp_supported,
+            s.profiling,
+            gpu_pass_ms
         );
     });
     out

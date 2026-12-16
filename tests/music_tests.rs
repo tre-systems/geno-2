@@ -438,22 +438,38 @@ fn default_instrument_stream_matches_baseline_fingerprint() {
         engine.generate_step(t, &mut evs);
         t += step;
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    // Hash integer-only rhythm/voice placement (exact across all libm/CPUs),
+    // and assert continuous pitch/velocity/duration sums within tight tolerance
+    // so 1-ULP platform libm differences in sin/cos/powf never false-fail CI.
+    let mut rhythm_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut freq_sum = 0.0_f64;
+    let mut vel_sum = 0.0_f64;
+    let mut dur_sum = 0.0_f64;
     for ev in &evs {
-        for word in [
-            ev.voice_index as u64,
-            ev.frequency_hz.hz().to_bits() as u64,
-            ev.velocity.to_bits() as u64,
-            ev.duration_sec.to_bits() as u64,
-            ev.start_time.to_bits(),
-        ] {
-            hash ^= word;
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        let step_idx = (ev.start_time / step).round() as u64;
+        for word in [ev.voice_index as u64, step_idx] {
+            rhythm_hash ^= word;
+            rhythm_hash = rhythm_hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
+        freq_sum += ev.frequency_hz.hz() as f64;
+        vel_sum += ev.velocity as f64;
+        dur_sum += ev.duration_sec as f64;
     }
     assert_eq!(evs.len(), 257, "default instrument note count shifted");
     assert_eq!(
-        hash, 0x8cc5_5ea6_d6c1_ba90,
-        "default instrument note stream shifted (got 0x{hash:016x})"
+        rhythm_hash, 0xd69c_a887_7f90_1e0a,
+        "default instrument rhythm/voice placement shifted (got 0x{rhythm_hash:016x})"
+    );
+    assert!(
+        (freq_sum - 332_116.707_752).abs() < 0.1,
+        "default instrument frequency sum shifted: {freq_sum}"
+    );
+    assert!(
+        (vel_sum - 144.143_795).abs() < 1e-3,
+        "default instrument velocity sum shifted: {vel_sum}"
+    );
+    assert!(
+        (dur_sum - 142.317_245).abs() < 1e-3,
+        "default instrument duration sum shifted: {dur_sum}"
     );
 }

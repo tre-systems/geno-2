@@ -424,6 +424,28 @@
         background: rgba(12, 10, 18, 0.5);
         cursor: pointer;
       }
+      #profile-hud {
+        position: fixed;
+        right: 12px;
+        bottom: 12px;
+        z-index: 6;
+        pointer-events: none;
+        padding: 8px 10px;
+        border-radius: 5px;
+        border: 1px solid var(--panel-border);
+        background: rgba(18, 14, 24, 0.78);
+        backdrop-filter: blur(8px);
+        color: var(--text-main);
+        font:
+          11px/1.45 "IBM Plex Mono",
+          "SF Mono",
+          Menlo,
+          Consolas,
+          monospace;
+        font-variant-numeric: tabular-nums;
+        white-space: pre;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+      }
     </style>
     <script type="importmap">
       {
@@ -686,6 +708,7 @@
           const mode = params.get("mode");
           setupLocalControl(m);
           setupSurface(m);
+          setupProfileHud(m, params);
           if (mode === "broadcast") {
             console.warn("[index] broadcast mode is no longer part of the performance flow; use / plus /control");
           }
@@ -888,6 +911,69 @@
           },
           { once: true },
         );
+      }
+
+      // Opt-in GPU/frame-time HUD (?profile=1 or ?profile=true). Stays absent
+      // by default so the instrument surface remains uncluttered.
+      function setupProfileHud(m, params) {
+        const flag = params.get("profile");
+        if (flag !== "1" && flag !== "true") return;
+        const hud = document.createElement("aside");
+        hud.id = "profile-hud";
+        hud.setAttribute("aria-label", "GPU profile readout");
+        hud.textContent = "GPU profiler initializing…";
+        document.body.appendChild(hud);
+
+        let lastFrames = 0;
+        let lastTime = performance.now();
+        let fps = 0;
+
+        const refresh = () => {
+          if (!m.render_get_state) return;
+          let st;
+          try {
+            st = JSON.parse(m.render_get_state());
+          } catch {
+            return;
+          }
+          const now = performance.now();
+          const dtSec = (now - lastTime) / 1000;
+          if (dtSec >= 0.2 && typeof st.frames === "number") {
+            const df = Math.max(0, st.frames - lastFrames);
+            fps = df / dtSec;
+            lastFrames = st.frames;
+            lastTime = now;
+          }
+          if (!st.active) {
+            hud.textContent = "WebGPU inactive";
+            return;
+          }
+          const scaleTag =
+            st.forcedScale != null
+              ? `${Number(st.scale).toFixed(2)}x*`
+              : `${Number(st.scale).toFixed(2)}x`;
+          const line1 =
+            `FPS ${fps.toFixed(1).padStart(5)} · dt ${Number(st.emaMs).toFixed(1)}ms` +
+            ` · scale ${scaleTag} (${st.hdrWidth}x${st.hdrHeight} -> ${st.canvasWidth}x${st.canvasHeight})`;
+          let line2;
+          if (st.gpuPassMs) {
+            const p = st.gpuPassMs;
+            line2 =
+              `GPU ${p.total.toFixed(2)}ms | scene ${p.scene.toFixed(2)}` +
+              ` · bright ${p.bright.toFixed(2)} · blur ${p.blurH.toFixed(2)}+${p.blurV.toFixed(2)}` +
+              ` · comp ${p.composite.toFixed(2)}`;
+          } else if (!st.timestampSupported) {
+            line2 = "GPU timestamps unsupported on this adapter";
+          } else if (!st.profiling) {
+            line2 = "GPU timestamp readback unavailable on this adapter";
+          } else {
+            line2 = "GPU awaiting timestamp sample…";
+          }
+          hud.textContent = `${line1}\n${line2}`;
+        };
+
+        refresh();
+        setInterval(refresh, 250);
       }
     </script>
     <!-- Cloudflare Web Analytics: anonymous visit counts, production origin only. -->

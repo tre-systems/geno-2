@@ -508,6 +508,14 @@ async function runPass(mode, targetUrl) {
         { timeout: 10000 }
       );
 
+      // Default route must remain uncluttered: no profile HUD unless ?profile=1.
+      const defaultHudPresent = await page.evaluate(
+        () => document.getElementById("profile-hud") !== null
+      );
+      if (defaultHudPresent) {
+        throw new Error("#profile-hud should not be mounted without ?profile=1");
+      }
+
       // Exercise optional GPU pass timestamp profiling cleanly.
       const beforeProfile = await page.evaluate(() =>
         JSON.parse(window.__geno.render_get_state())
@@ -621,6 +629,38 @@ async function runPass(mode, targetUrl) {
           `[perf] WARNING: Minimum FPS (${perfMetrics.minFPS}) dropped below 15fps`
         );
       }
+
+      // Verify opt-in ?profile=1 HUD renders live metrics without blocking gestures.
+      const profileUrl = new URL(targetUrl);
+      profileUrl.searchParams.set("profile", "1");
+      await gotoWithRetry(page, profileUrl.href);
+      await page.waitForFunction(
+        () => {
+          const hud = document.getElementById("profile-hud");
+          return (
+            hud &&
+            hud.textContent.includes("FPS ") &&
+            !hud.textContent.includes("FPS   0.0") &&
+            hud.textContent.includes("scale ") &&
+            hud.textContent.includes("GPU ") &&
+            !hud.textContent.includes("awaiting")
+          );
+        },
+        { timeout: 15000 }
+      );
+      const hudInfo = await page.evaluate(() => {
+        const hud = document.getElementById("profile-hud");
+        return {
+          text: hud ? hud.textContent : "",
+          pointerEvents: hud ? getComputedStyle(hud).pointerEvents : "",
+        };
+      });
+      if (hudInfo.pointerEvents !== "none") {
+        throw new Error(
+          `#profile-hud must have pointer-events: none, got ${hudInfo.pointerEvents}`
+        );
+      }
+      console.log("[gpu] verified ?profile=1 HUD:\n" + hudInfo.text);
     }
 
     // Basic assertions

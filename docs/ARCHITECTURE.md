@@ -161,7 +161,7 @@ Resources: one adaptive offscreen **HDR** scene target (`Rgba16Float`) plus two 
 2. **bloom** — bright-pass (HDR → bloom A), separable blur (A → B horizontal, B → A vertical) bound via dynamic uniform offsets;
 3. **composite** — `post.wgsl` samples and upscales HDR + bloom, applies an ACES tonemap, vignette, and film grain, and writes the swapchain.
 
-No depth buffer; `Fifo` present (vsync). On resize or adaptive scale change, the offscreen targets are rebuilt and the dependent post bind groups regenerated. When the WebGPU adapter supports `Features::TIMESTAMP_QUERY`, opt-in pass profiling (`?profile=1` or `render_set_profiling(true)`) lazily allocates a `GpuProfiler` (`render/profiler.rs`) that stamps begin/end queries on all five render passes (`scene`, `bright`, `blurH`, `blurV`, `composite`), reads them back asynchronously without stalling `rAF`, and reports per-pass milliseconds through `render_get_state()`.
+No depth buffer; `Fifo` present (vsync). On resize or adaptive scale change, the offscreen targets are rebuilt and the dependent post bind groups regenerated. When the WebGPU adapter supports `Features::TIMESTAMP_QUERY`, opt-in pass profiling (`?profile=1` or `render_set_profiling(true)`) lazily allocates a `GpuProfiler` (`render/profiler.rs`) that stamps begin/end queries on all five render passes (`scene`, `bright`, `blurH`, `blurV`, `composite`), reads them back asynchronously without stalling `rAF`, and reports per-pass milliseconds through `render_get_state()` (plus a non-blocking corner HUD in `index.html` when `?profile=1` or `?profile=true` is in the URL).
 
 ## Interaction
 

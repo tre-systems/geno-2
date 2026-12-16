@@ -69,11 +69,11 @@ The same engine also supports a separate panel and offline rendering (details in
 
 ## Develop
 
-Requires Node.js 22 and Rust stable; `npm install` pulls in `wasm-pack`.
+Requires Node.js 22, Rust stable, and `wasm-pack` (`cargo install wasm-pack` or a prebuilt release binary; CI installs `wasm-pack` with SHA-256 verification).
 
 - `npm install`
-- `npm run dev` — build and serve locally (needs a WebGPU-capable browser).
-- `npm run check` — the full gate: format, clippy, Rust tests, JavaScript syntax, diagram render, verified deploy artifact, and a Puppeteer smoke test. `npm run check:rust` is the fast inner loop.
+- `npm run dev` — build and serve locally (needs a WebGPU-capable browser; append `?profile=1` to show the live GPU/FPS HUD).
+- `npm run check` — the full gate: format, host + `wasm32` clippy, Rust tests, JavaScript syntax, diagram render, verified deploy artifact, offline WAV render, bridge/header tests, and Puppeteer smoke tests. `npm run check:rust` is the fast inner loop.
 
 ## Deploy
 

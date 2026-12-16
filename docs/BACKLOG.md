@@ -5,7 +5,6 @@ Ordered, honest next work, highest-impact first. No status history — see git f
 ## P2 — dependencies & upgrades
 
 - **Major `rand` / `wgpu` upgrades.** `glam` and the `wasm-bindgen` / `web-sys` / `js-sys` family track current releases compatible with `wgpu` 29; upgrading `wgpu` past 29 or bumping `rand` / `getrandom` (which alters seeded note sequences unless replaced with a deterministic PRNG — see P3) requires retuning/validation by ear and shader/API review. (`Cargo.toml`, `src/core/music.rs`)
-- **Upstream `wasm-pack` `tar@8` migration.** `wasm-pack@0.15.1` still depends on `tar@7` (its postinstall uses the streaming `tar.x()` API removed in `tar@8`); revisit when `wasm-pack` ships a release compatible with `tar@8` to clear the last dev-only `npm audit` advisory. (`package.json`)
 
 ## P3 — polish & housekeeping
 

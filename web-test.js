@@ -95,12 +95,15 @@ async function runPass(mode, targetUrl) {
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
-    "--enable-unsafe-webgpu",
   ];
   const modeArgs =
     mode === "swiftshader"
-      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-      : ["--disable-gpu"];
+      ? [
+          "--enable-unsafe-webgpu",
+          "--use-angle=swiftshader",
+          "--enable-unsafe-swiftshader",
+        ]
+      : ["--disable-gpu", "--disable-vulkan", "--disable-features=Vulkan,WebGPU"];
 
   const browser = await puppeteer.launch({
     headless: "new",

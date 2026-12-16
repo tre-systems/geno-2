@@ -421,3 +421,39 @@ fn engine_produces_music_at_a_sane_density() {
         "unexpected note density: {per_sec}/s"
     );
 }
+
+#[test]
+fn default_instrument_stream_matches_baseline_fingerprint() {
+    use app_web::instrument::{default_engine_params, default_voice_configs, DEFAULT_SEED};
+
+    let mut engine = MusicEngine::new(
+        default_voice_configs(),
+        default_engine_params(),
+        DEFAULT_SEED,
+    );
+    let step = engine.step_duration();
+    let mut evs = Vec::new();
+    let mut t = 0.0;
+    for _ in 0..240 {
+        engine.generate_step(t, &mut evs);
+        t += step;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for ev in &evs {
+        for word in [
+            ev.voice_index as u64,
+            ev.frequency_hz.hz().to_bits() as u64,
+            ev.velocity.to_bits() as u64,
+            ev.duration_sec.to_bits() as u64,
+            ev.start_time.to_bits(),
+        ] {
+            hash ^= word;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    assert_eq!(evs.len(), 257, "default instrument note count shifted");
+    assert_eq!(
+        hash, 0x8cc5_5ea6_d6c1_ba90,
+        "default instrument note stream shifted (got 0x{hash:016x})"
+    );
+}

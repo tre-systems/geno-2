@@ -1,10 +1,11 @@
 use crate::audio;
 use crate::constants::*;
+use crate::control::RenderSnapshot;
 use crate::core::{MusicEngine, NoteEvent, Waveform};
 use crate::input;
 use crate::render;
 use glam::Vec3;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
@@ -38,6 +39,8 @@ pub struct FrameContext<'a> {
     pub analyser_buf: Rc<RefCell<Vec<f32>>>,
 
     pub gpu: Option<render::GpuState<'a>>,
+    pub render_forced_scale: Rc<Cell<Option<f32>>>,
+    pub render_snapshot: Rc<RefCell<RenderSnapshot>>,
     pub queued_ripple_uv: Rc<RefCell<Option<input::RippleEvent>>>,
 
     pub last_instant: Instant,
@@ -291,6 +294,7 @@ impl<'a> FrameContext<'a> {
                 (0.30 + 0.18 * touch_count as f32 + 0.42 * gesture_energy).clamp(0.0, 1.8)
             };
             g.set_touches(touch_points, touch_count, touch_energy);
+            g.set_forced_scale(self.render_forced_scale.get());
             g.resize_if_needed(w, h);
             let pulse_energy_snapshot: Vec<f32> = {
                 let pulses_ref = self.pulses.borrow();
@@ -298,7 +302,21 @@ impl<'a> FrameContext<'a> {
             };
 
             match g.render(dt_sec, &self.visual_voice_positions, &pulse_energy_snapshot) {
-                render::RenderOutcome::Presented | render::RenderOutcome::Skipped => {}
+                render::RenderOutcome::Presented => {
+                    let (hdr_width, hdr_height) = g.hdr_dimensions();
+                    let (canvas_width, canvas_height) = g.canvas_dimensions();
+                    let mut snap = self.render_snapshot.borrow_mut();
+                    snap.active = true;
+                    snap.scale = g.render_scale();
+                    snap.forced_scale = g.forced_scale();
+                    snap.ema_dt_ms = g.ema_dt_sec() * 1000.0;
+                    snap.hdr_width = hdr_width;
+                    snap.hdr_height = hdr_height;
+                    snap.canvas_width = canvas_width;
+                    snap.canvas_height = canvas_height;
+                    snap.frames = snap.frames.wrapping_add(1);
+                }
+                render::RenderOutcome::Skipped => {}
                 // Swapchain lost/outdated (GPU reset, tab restore): reconfigure and
                 // pick up the next frame rather than freezing on a stale surface.
                 render::RenderOutcome::NeedsReconfigure => g.reconfigure(),
@@ -447,10 +465,13 @@ fn slew_towards_vec3(current: Vec3, target: Vec3, max_step: f32) -> Vec3 {
     }
 }
 
-pub async fn init_gpu(canvas: &web::HtmlCanvasElement) -> Option<render::GpuState<'static>> {
+pub async fn init_gpu(
+    canvas: &web::HtmlCanvasElement,
+    forced_scale: Option<f32>,
+) -> Option<render::GpuState<'static>> {
     // leak a canvas clone to satisfy 'static lifetime for surface
     let leaked_canvas = Box::leak(Box::new(canvas.clone()));
-    match render::GpuState::new(leaked_canvas, CAMERA_Z).await {
+    match render::GpuState::new(leaked_canvas, CAMERA_Z, forced_scale).await {
         Ok(g) => {
             log::info!("WebGPU initialized successfully");
             Some(g)

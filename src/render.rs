@@ -1,3 +1,4 @@
+use crate::render_scale::RenderScaleController;
 use glam::Vec3;
 use web_sys as web;
 
@@ -55,6 +56,7 @@ pub struct GpuState<'a> {
 
     width: u32,
     height: u32,
+    scale_ctrl: RenderScaleController,
     clear_color: wgpu::Color,
     cam_eye: Vec3,
     cam_target: Vec3,
@@ -73,9 +75,15 @@ pub struct GpuState<'a> {
 }
 
 impl<'a> GpuState<'a> {
-    pub async fn new(canvas: &'a web::HtmlCanvasElement, camera_z: f32) -> anyhow::Result<Self> {
+    pub async fn new(
+        canvas: &'a web::HtmlCanvasElement,
+        camera_z: f32,
+        forced_scale: Option<f32>,
+    ) -> anyhow::Result<Self> {
         let width = canvas.width();
         let height = canvas.height();
+        let mut scale_ctrl = RenderScaleController::new();
+        scale_ctrl.set_forced_scale(forced_scale);
 
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))?;
@@ -141,35 +149,12 @@ impl<'a> GpuState<'a> {
         };
         surface.configure(&device, &config);
 
-        // Offscreen HDR targets (scene and bloom) at full and half resolution
+        // Offscreen HDR targets (scene and half-res bloom), scaled by the
+        // adaptive EMA render-scale controller.
         let hdr_format = wgpu::TextureFormat::Rgba16Float;
-        let (hdr_tex, hdr_view) = helpers::create_color_texture(
-            &device,
-            "hdr_tex",
-            width,
-            height,
-            hdr_format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let bloom_w = (width.max(1) / 2).max(1);
-        let bloom_h = (height.max(1) / 2).max(1);
         let bloom_format = wgpu::TextureFormat::Rgba16Float;
-        let (bloom_a, bloom_a_view) = helpers::create_color_texture(
-            &device,
-            "bloom_a",
-            bloom_w,
-            bloom_h,
-            bloom_format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let (bloom_b, bloom_b_view) = helpers::create_color_texture(
-            &device,
-            "bloom_b",
-            bloom_w,
-            bloom_h,
-            bloom_format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
+        let (hdr_w, hdr_h) = scale_ctrl.scaled_dimensions(width, height);
+        let targets = RenderTargets::create(&device, hdr_w, hdr_h);
 
         // Waves fullscreen pass (drawn into HDR before bloom)
         let waves = create_waves_resources(&device, hdr_format);
@@ -190,14 +175,6 @@ impl<'a> GpuState<'a> {
             ..Default::default()
         });
         let post = post::create_post_resources(&device, &post_shader, bloom_format, format);
-        let targets = RenderTargets::new(
-            hdr_tex,
-            hdr_view,
-            bloom_a,
-            bloom_a_view,
-            bloom_b,
-            bloom_b_view,
-        );
         let (bg_hdr, bg_from_a, bg_from_b, bg_a_only) = post::rebuild_bind_groups(
             &device,
             &post,
@@ -222,6 +199,7 @@ impl<'a> GpuState<'a> {
             bg_bloom_a_only: bg_a_only,
             width,
             height,
+            scale_ctrl,
             clear_color: wgpu::Color {
                 r: 0.014,
                 g: 0.018,
@@ -285,6 +263,30 @@ impl<'a> GpuState<'a> {
         self.touch_energy = energy.clamp(0.0, 1.8);
     }
 
+    pub fn set_forced_scale(&mut self, forced: Option<f32>) {
+        self.scale_ctrl.set_forced_scale(forced);
+    }
+
+    pub fn render_scale(&self) -> f32 {
+        self.scale_ctrl.scale()
+    }
+
+    pub fn forced_scale(&self) -> Option<f32> {
+        self.scale_ctrl.forced_scale()
+    }
+
+    pub fn ema_dt_sec(&self) -> f32 {
+        self.scale_ctrl.ema_dt_sec()
+    }
+
+    pub fn hdr_dimensions(&self) -> (u32, u32) {
+        (self.targets.hdr_width, self.targets.hdr_height)
+    }
+
+    pub fn canvas_dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub fn resize_if_needed(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -295,11 +297,14 @@ impl<'a> GpuState<'a> {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
+            self.sync_hdr_targets();
+        }
+    }
 
-            // Recreate offscreen render targets and dependent bind groups
-            self.targets.recreate(&self.device, width, height);
-
-            // Rebuild bind groups that reference these views
+    fn sync_hdr_targets(&mut self) {
+        let (hdr_w, hdr_h) = self.scale_ctrl.scaled_dimensions(self.width, self.height);
+        if hdr_w != self.targets.hdr_width || hdr_h != self.targets.hdr_height {
+            self.targets.recreate(&self.device, hdr_w, hdr_h);
             self.rebuild_post_bind_groups();
         }
     }
@@ -318,6 +323,8 @@ impl<'a> GpuState<'a> {
         pulse_energy: &[f32],
     ) -> RenderOutcome {
         self.time_accum += dt_sec.max(0.0);
+        self.scale_ctrl.record_frame(dt_sec);
+        self.sync_hdr_targets();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -361,7 +368,10 @@ impl<'a> GpuState<'a> {
                 multiview_mask: None,
             });
             let w = WavesUniforms {
-                resolution: [self.width as f32, self.height as f32],
+                resolution: [
+                    self.targets.hdr_width as f32,
+                    self.targets.hdr_height as f32,
+                ],
                 time: self.time_accum,
                 ambient: self.ambient_energy,
                 voices: [
@@ -417,82 +427,76 @@ impl<'a> GpuState<'a> {
             rpass.draw(0..3, 0..1);
         }
 
-        let res = [self.width as f32 / 2.0, self.height as f32 / 2.0];
-        post::write_post_uniforms(
+        let composite_res = [self.width as f32 / 2.0, self.height as f32 / 2.0];
+        let bloom_res = [
+            self.targets.bloom_width as f32,
+            self.targets.bloom_height as f32,
+        ];
+        self.post.write_uniforms(
             &self.queue,
-            &self.post.uniform_buffer,
-            res,
+            composite_res,
+            bloom_res,
             self.time_accum,
             self.ambient_energy,
-            [0.0, 0.0],
         );
+        let offset_base = self.post.dynamic_offset(post::POST_SLOT_BASE);
+        let offset_blur_h = self.post.dynamic_offset(post::POST_SLOT_BLUR_H);
+        let offset_blur_v = self.post.dynamic_offset(post::POST_SLOT_BLUR_V);
 
         // Pass 2: bright pass → bloom_a
         post::blit(
             &mut encoder,
-            "bright_pass",
-            &self.targets.bloom_a_view,
-            wgpu::Color::BLACK,
-            &self.post.bright_pipeline,
-            &self.bg_hdr,
-            None,
+            post::BlitPass {
+                label: "bright_pass",
+                target: &self.targets.bloom_a_view,
+                clear: wgpu::Color::BLACK,
+                pipeline: &self.post.bright_pipeline,
+                bg0: &self.bg_hdr,
+                dynamic_offset: offset_base,
+                bg1: None,
+            },
         );
 
         // Pass 3: blur horizontal bloom_a -> bloom_b
-        post::write_post_uniforms(
-            &self.queue,
-            &self.post.uniform_buffer,
-            res,
-            self.time_accum,
-            self.ambient_energy,
-            [1.0, 0.0],
-        );
         post::blit(
             &mut encoder,
-            "blur_h",
-            &self.targets.bloom_b_view,
-            wgpu::Color::BLACK,
-            &self.post.blur_pipeline,
-            &self.bg_from_bloom_a,
-            None,
+            post::BlitPass {
+                label: "blur_h",
+                target: &self.targets.bloom_b_view,
+                clear: wgpu::Color::BLACK,
+                pipeline: &self.post.blur_pipeline,
+                bg0: &self.bg_from_bloom_a,
+                dynamic_offset: offset_blur_h,
+                bg1: None,
+            },
         );
 
         // Pass 4: blur vertical bloom_b -> bloom_a
-        post::write_post_uniforms(
-            &self.queue,
-            &self.post.uniform_buffer,
-            res,
-            self.time_accum,
-            self.ambient_energy,
-            [0.0, 1.0],
-        );
         post::blit(
             &mut encoder,
-            "blur_v",
-            &self.targets.bloom_a_view,
-            wgpu::Color::BLACK,
-            &self.post.blur_pipeline,
-            &self.bg_from_bloom_b,
-            None,
+            post::BlitPass {
+                label: "blur_v",
+                target: &self.targets.bloom_a_view,
+                clear: wgpu::Color::BLACK,
+                pipeline: &self.post.blur_pipeline,
+                bg0: &self.bg_from_bloom_b,
+                dynamic_offset: offset_blur_v,
+                bg1: None,
+            },
         );
 
-        // Pass 5: composite to swapchain
-        post::write_post_uniforms(
-            &self.queue,
-            &self.post.uniform_buffer,
-            res,
-            self.time_accum,
-            self.ambient_energy,
-            [0.0, 0.0],
-        );
+        // Pass 5: composite to swapchain (upscaling HDR + bloom smoothly)
         post::blit(
             &mut encoder,
-            "composite",
-            &view,
-            self.clear_color,
-            &self.post.composite_pipeline,
-            &self.bg_hdr,
-            Some(&self.bg_bloom_a_only),
+            post::BlitPass {
+                label: "composite",
+                target: &view,
+                clear: self.clear_color,
+                pipeline: &self.post.composite_pipeline,
+                bg0: &self.bg_hdr,
+                dynamic_offset: offset_base,
+                bg1: Some(&self.bg_bloom_a_only),
+            },
         );
 
         self.queue.submit(Some(encoder.finish()));

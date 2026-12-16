@@ -35,7 +35,7 @@ pub fn make_post_pipeline(
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("post_pipeline"),
+        label: Some(frag_entry),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,

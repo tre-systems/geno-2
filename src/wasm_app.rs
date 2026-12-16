@@ -1,7 +1,8 @@
+use crate::control::RenderSnapshot;
 use crate::core::MusicEngine;
 use crate::{audio, dom, events, frame, input, overlay, render};
 use glam::Vec3;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;
@@ -164,11 +165,16 @@ async fn init() -> anyhow::Result<()> {
                 }
             };
             let master_gain = fx.master_gain.clone();
+            let initial_scale = query_render_scale(&window);
+            let render_forced_scale = Rc::new(Cell::new(initial_scale));
+            let render_snapshot = Rc::new(RefCell::new(RenderSnapshot::default()));
             crate::control::install(
                 engine.clone(),
                 paused.clone(),
                 master_gain.clone(),
                 audio_ctx.clone(),
+                render_forced_scale.clone(),
+                render_snapshot.clone(),
             );
             let sat_pre = fx.sat_pre.clone();
             let sat_wet = fx.sat_wet.clone();
@@ -202,7 +208,8 @@ async fn init() -> anyhow::Result<()> {
             let voice_gains = Rc::new(routing.voice_gains);
 
             // Initialize WebGPU
-            let gpu: Option<render::GpuState> = frame::init_gpu(&canvas_for_click).await;
+            let gpu: Option<render::GpuState> =
+                frame::init_gpu(&canvas_for_click, render_forced_scale.get()).await;
 
             // Visual pulses per voice and optional analyser for ambient effects
             let pulses = Rc::new(RefCell::new(vec![0.0_f32; engine.borrow().voices.len()]));
@@ -280,6 +287,8 @@ async fn init() -> anyhow::Result<()> {
                 analyser: analyser.clone(),
                 analyser_buf: analyser_buf.clone(),
                 gpu,
+                render_forced_scale,
+                render_snapshot,
                 queued_ripple_uv: queued_ripple_uv.clone(),
                 last_instant: Instant::now(),
                 prev_uv: [0.5, 0.5],
@@ -301,4 +310,22 @@ async fn init() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn query_render_scale(window: &web::Window) -> Option<f32> {
+    let search = window.location().search().ok()?;
+    let query = search.strip_prefix('?').unwrap_or(&search);
+    for pair in query.split('&') {
+        if let Some(val) = pair.strip_prefix("scale=") {
+            if let Ok(parsed) = val.parse::<f32>() {
+                if parsed.is_finite() && parsed > 0.0 {
+                    return Some(parsed.clamp(
+                        crate::render_scale::MIN_SCALE,
+                        crate::render_scale::MAX_SCALE,
+                    ));
+                }
+            }
+        }
+    }
+    None
 }

@@ -8,7 +8,7 @@
 
 | Layer        | Choice                                  | Notes                                                            |
 | ------------ | --------------------------------------- | --------------------------------------------------------------- |
-| Language     | Rust (edition 2021)                     | 23 modules + 2 WGSL shaders, one crate (`app-web`)       |
+| Language     | Rust (edition 2021)                     | 24 modules + 2 WGSL shaders, one crate (`app-web`)             |
 | GPU          | `wgpu` 29 (WebGPU)                      | Fullscreen waves pass + bloom/composite; no WebGL fallback      |
 | Shaders      | WGSL                                    | `waves.wgsl` (scene), `post.wgsl` (bright-pass, blur, composite) |
 | Audio        | WebAudio via `web-sys`                  | Procedural synthesis + FX graph; no audio samples shipped       |
@@ -28,7 +28,7 @@ src/
 ├── wasm_app.rs       # Composition root: build AudioContext + engine + FX + voices + GPU, wire events, start the loop
 ├── instrument.rs     # Shared default instrument (voices, tempo, scale, seed) used by realtime + offline
 ├── offline.rs        # Headless deterministic render to a 32-bit WAV under an OfflineAudioContext
-├── control.rs        # Exported setters (bpm/detune/root/scale/seed/paused/volume/start) for the separate control panel
+├── control.rs        # Exported setters (bpm/detune/root/scale/seed/paused/volume/start) and render-scale inspection/override
 ├── perf.rs           # Optional gesture bridge retained for relay tooling
 ├── frame.rs          # FrameContext + per-frame update (schedule → swirl → FX → spatialize → render); the rAF driver
 ├── audio.rs          # WebAudio graph: master FX buses (tone, saturation, compressor, reverb, delay), per-voice strips, note trigger
@@ -36,11 +36,12 @@ src/
 ├── overlay.rs        # Start overlay + hint overlay (BPM · detune · scale)
 ├── dom.rs            # DOM helpers: window/document, click listeners, DPR-aware canvas sizing
 ├── constants.rs      # Tuning constants: swirl spring, FX mapping, per-voice sends, camera Z, bloom
-├── render.rs         # GpuState: WebGPU init + the per-frame render (waves → bloom → composite)
+├── render_scale.rs   # Host-testable EMA frame-time → HDR render-scale controller (`[0.5, 1.0]`)
+├── render.rs         # GpuState: WebGPU init, adaptive HDR scaling, and per-frame render (waves → bloom → composite)
 ├── render/
-│   ├── targets.rs    # Offscreen HDR scene target + two half-res bloom buffers
+│   ├── targets.rs    # Scaled offscreen HDR scene target + two half-res bloom buffers
 │   ├── waves.rs      # Waves fullscreen pass: pipeline, bind group, WavesUniforms (3 voices, swirl, ripple)
-│   ├── post.rs       # Post pipelines (bright-pass, blur, composite), uniforms, blit helper, bind groups
+│   ├── post.rs       # Post pipelines (bright-pass, blur, composite), dynamic-offset uniform buffer, blit helper, bind groups
 │   └── helpers.rs    # Texture-creation helpers
 ├── core/
 │   ├── mod.rs        # Re-exports `music`; embeds WAVES_WGSL / POST_WGSL via include_str!
@@ -62,17 +63,18 @@ scripts/assemble-dist.mjs  # Builds a clean deploy root from explicit source/gen
 scripts/verify-build.mjs   # Verifies deploy files, versioning, metadata, and security/cache policy
 scripts/check-js.mjs       # Syntax-checks repository-owned JavaScript
 scripts/relay.mjs     # Optional Node dev relay for legacy relay tooling
-scripts/render-offline.mjs  # Drives the offline WAV render in headless Chrome
-web-test.js           # Puppeteer smoke test (boot, WebGPU, keyboard, FPS)
+scripts/render-offline.mjs  # Drives the offline WAV render in headless Chrome (with `--check` RMS verification)
+scripts/headers-test.mjs    # Verifies `_headers` security and Cache-Control policy against `wrangler dev`
+web-test.js           # Puppeteer smoke test (fallback + SwiftShader WebGPU, forced low scale, keyboard, FPS)
 ```
 
-`core`, `input`, and `events::keymap` compile on the host (not `#[cfg(target_arch = "wasm32")]`), so the generative engine, multitouch geometry, and key tables are unit-tested with plain `cargo test`. Everything that touches `web-sys` is gated to the wasm target.
+`core`, `input`, `render_scale`, and `events::keymap` compile on the host (not `#[cfg(target_arch = "wasm32")]`), so the generative engine, multitouch geometry, adaptive render-scale controller, and key tables are unit-tested with plain `cargo test`. Everything that touches `web-sys` is gated to the wasm target.
 
 ## Patterns
 
 Most files are an instance of one of a handful of recurring idioms; naming them once makes the rest predictable.
 
-**Host-testable core, browser-gated shell.** The musically and geometrically interesting code (`core::music`, `input`'s `MultiTouchState` geometry, `events::keymap`) is pure Rust with no `web-sys`, so it runs under `cargo test` with no browser. `MusicEngine` never imports a web type — it emits `NoteEvent`s that the wasm layer renders to WebAudio.
+**Host-testable core, browser-gated shell.** The musically, geometrically, and control-theoretically interesting code (`core::music`, `input`'s `MultiTouchState` geometry, `render_scale::RenderScaleController`, `events::keymap`) is pure Rust with no `web-sys`, so it runs under `cargo test` with no browser. `MusicEngine` never imports a web type — it emits `NoteEvent`s that the wasm layer renders to WebAudio.
 
 **Single composition root + self-scheduling loop.** `wasm_app::init` (one `#[wasm_bindgen(start)]` export, via `lib.rs`) builds every subsystem — AudioContext, `MusicEngine`, the FX graph, voice routing, `GpuState`, and the event handlers — then hands a `FrameContext` to `frame::start_loop`, which arms a `requestAnimationFrame` callback that re-arms itself each frame. Shared mutable state is `Rc<RefCell<…>>` (the single-threaded-WASM idiom; no `static mut`).
 
@@ -100,15 +102,9 @@ Most files are an instance of one of a handful of recurring idioms; naming them 
 
 **Errors bubble as `anyhow::Result`; `JsValue` only at the boundary.** The engine and setup code (`audio`, `render`, `wasm_app::init`) return `anyhow::Result`, attaching context as failures propagate; `JsValue` is confined to the `#[wasm_bindgen]` `start` surface and the DOM error overlay. A failed node-graph build surfaces its real cause in the console rather than a bare unit error.
 
-**Named tuning constants.** Smoothing time-constants, the swirl spring, FX-mapping weights, and per-voice send curves live as named constants in `constants.rs`; the audio FX design and per-note synthesis are named at the top of `audio.rs`; and the generative weights and thresholds are named in `core/music.rs`. Tuning lives in legible blocks rather than scattered literals (the per-waveform synthesis profiles and per-voice generative profiles stay inline as match arms — see *Patterns to adopt*).
+**Named tuning constants.** Smoothing time-constants, the swirl spring, FX-mapping weights, and per-voice send curves live as named constants in `constants.rs`; the audio FX design, gesture chords, and `SynthProfile` envelope/glide profiles are named at the top of `audio.rs`; and the generative weights, `VoiceProfile`, and `PolymeterPattern` tables are named in `core/music.rs`. Tuning lives in legible blocks and named structs rather than scattered literals.
 
 **Off-screen control surface.** `/control` is a separate same-origin page, not an overlay inside the performance canvas. It shows a random pairing code and sends `{t:"set",k,v,code}` messages over `BroadcastChannel` with a `localStorage` fallback; `index.html` ignores panel messages until the matching code is entered in the help panel, then applies them through `src/control.rs` and reflects state back to the panel. Settings can change while the default instrument route stays visually clean for capture.
-
-## Patterns to Adopt
-
-Patterns the codebase would benefit from but does not yet apply consistently:
-
-- **Name the remaining profile tuples.** The per-waveform synthesis profiles in `audio.rs` (glide, attack, sustain, release per waveform) and the per-voice generative profiles in `core/music.rs` (velocity/duration/register policy per voice) are still inline tuples. They read clearly today as match arms; naming them would mainly help once they need independent tuning.
 
 ## How a Frame Is Produced
 
@@ -157,13 +153,13 @@ Pitch is `midi_to_hz` (A4 = 440) with a global **detune in cents** (±200) appli
 
 `render.rs` (`GpuState`) renders entirely in screen space — there is no 3D scene. The "camera" is fixed at `(0, 0, 6)` and exists only to anchor the `AudioListener`.
 
-Resources: one offscreen **HDR** scene target (`Rgba16Float`) plus two half-resolution **bloom** buffers. Each frame:
+Resources: one adaptive offscreen **HDR** scene target (`Rgba16Float`) plus two half-resolution **bloom** buffers, and a single dynamic-offset uniform buffer (`PostResources`) holding the three post-pass variants (`base`, `blur_h`, `blur_v`) uploaded once per frame. `RenderScaleController` (`render_scale.rs`) feeds frame `dt` into an EMA to step the HDR target scale within `[0.5, 1.0]` under sustained load (with `?scale=` or `render_set_scale` for explicit overrides) while the composite pass bilinearly upscales to the full swapchain resolution. Each frame:
 
-1. **scene pass** — clear the HDR target to a dark slate that lifts toward a teal/amber haze with ambient energy, then draw the **waves** fullscreen pass (`waves.wgsl`): layered ribbons displaced by the pointer-driven swirl, per-voice influence and pulses, active touch cores/links under the performer's fingers, and propagating click/tap ripples;
-2. **bloom** — bright-pass (HDR → bloom A), separable blur (A → B horizontal, B → A vertical);
-3. **composite** — `post.wgsl` adds the bloom back, applies an ACES tonemap, vignette, and film grain, and writes the swapchain.
+1. **scene pass** — clear the scaled HDR target to a dark slate that lifts toward a teal/amber haze with ambient energy, then draw the **waves** fullscreen pass (`waves.wgsl`): layered ribbons displaced by the pointer-driven swirl, per-voice influence and pulses, active touch cores/links under the performer's fingers, and propagating click/tap ripples;
+2. **bloom** — bright-pass (HDR → bloom A), separable blur (A → B horizontal, B → A vertical) bound via dynamic uniform offsets;
+3. **composite** — `post.wgsl` samples and upscales HDR + bloom, applies an ACES tonemap, vignette, and film grain, and writes the swapchain.
 
-No depth buffer; `Fifo` present (vsync). On resize, the surface and both offscreen targets are rebuilt and the dependent bind groups regenerated.
+No depth buffer; `Fifo` present (vsync). On resize or adaptive scale change, the offscreen targets are rebuilt and the dependent post bind groups regenerated.
 
 ## Interaction
 
@@ -191,7 +187,7 @@ The instrument can be driven from a separate local panel without rendering contr
 
 - `npm run build` → `wasm-pack build --target web --release`, then `scripts/gen-env.js` stamps `pkg/env.js` with the git short SHA, `scripts/assemble-dist.mjs` copies an explicit allowlist into a clean `dist/`, and `scripts/verify-build.mjs` checks required files, versioned WASM loading, discoverability metadata, generated configuration, and browser/cache policy before the artifact can ship.
 - Cloudflare Assets serves the app directly; `run_worker_first` is limited to `/room/*`, and that legacy relay path returns 404 unless `RELAY_ENABLED=true`. Static `_headers` sets browser hardening headers, keeps HTML and `env.js` revalidated, and marks the JS glue/wasm immutable. `index.html` still versions both the JS and wasm URLs with `?v=<git-sha>`, so a deploy is picked up immediately while the heavy assets cache efficiently.
-- `npm run dev` builds and serves locally; `npm run deploy` builds and ships it. CI (`.github/workflows/ci.yml`) runs the full gate on every push/PR: Rust tests, repository-owned JavaScript parsing, diagram validation, a verified production artifact, and a browser smoke of both the instrument and separate control route. The smoke accepts either a working WebGPU renderer or the intentional unsupported-WebGPU message, and never reports animation timing as render performance when no renderer started. Passing `main` builds deploy to Cloudflare when the Cloudflare secrets are present.
+- `npm run dev` builds and serves locally; `npm run deploy` builds and ships it. CI (`.github/workflows/ci.yml`) runs `npm run check` on every push/PR: Rust formatting, clippy, and unit/integration tests, repository-owned JavaScript parsing, diagram validation, a verified production artifact, Puppeteer smoke tests in both unsupported-WebGPU fallback mode and software WebGPU (`--enable-unsafe-swiftshader`, exercising `GpuState` and the forced-low-scale path), the deterministic offline WAV render with RMS/non-silence assertions (`offline:test`), relay security checks (`relay:test`, `cf-relay:test`), local control-panel pairing (`display:test`), and Wrangler-driven `_headers` verification (`headers:test`). Passing `main` builds deploy to Cloudflare when the Cloudflare secrets are present.
 
 ## What This Architecture Deliberately Does Not Include
 

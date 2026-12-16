@@ -39,11 +39,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-node-
 
-      - name: Install system deps (Chromium + ALSA)
+      - name: Install system deps (Chromium + ALSA + Vulkan loader)
         run: |
           sudo apt-get update
-          # Common Chromium deps for Puppeteer
-          sudo apt-get install -y libgtk-3-0 libgbm1
+          # Common Chromium deps for Puppeteer + software WebGPU (SwiftShader)
+          sudo apt-get install -y libgtk-3-0 libgbm1 libvulkan1
 
       - name: Install npm dependencies
         run: npm ci
@@ -52,6 +52,7 @@ jobs:
         run: npm run check
         env:
           PUPPETEER_PRODUCT: chrome
+          WRANGLER_SEND_METRICS: 'false'
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           SENTRY_ENVIRONMENT: production
           SENTRY_RELEASE: ${{ github.sha }}

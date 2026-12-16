@@ -34,7 +34,17 @@ function staticServer() {
       res.end();
     }
   });
-  return new Promise((r) => s.listen(0, () => r({ port: s.address().port, close: () => s.close() })));
+  return new Promise((r) =>
+    s.listen(0, "127.0.0.1", () =>
+      r({
+        port: s.address().port,
+        close: () => {
+          s.closeAllConnections?.();
+          s.close();
+        },
+      }),
+    ),
+  );
 }
 
 let failed = false;
@@ -44,15 +54,32 @@ const check = (n, ok) => {
 };
 
 const stat = await staticServer();
-const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--enable-unsafe-webgpu"] });
+const browser = await puppeteer.launch({
+  headless: "new",
+  args: [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--enable-unsafe-webgpu",
+  ],
+});
 
 try {
+  const runtimeErrors = [];
   const surface = await browser.newPage();
   surface.on("console", (m) => {
     const t = m.text();
-    if (t.toLowerCase().includes("panic")) console.log("[surface]", t);
+    if (t.toLowerCase().includes("panic")) {
+      runtimeErrors.push(`surface panic: ${t}`);
+      console.log("[surface]", t);
+    }
+    if (t.includes("Content Security Policy")) runtimeErrors.push(`surface CSP: ${t}`);
   });
-  surface.on("pageerror", (e) => console.error("[surface pageerror]", e.message));
+  surface.on("pageerror", (e) => {
+    runtimeErrors.push(`surface: ${e.message}`);
+    console.error("[surface pageerror]", e.message);
+  });
 
   const url = `http://localhost:${stat.port}/`;
   await surface.goto(url, { waitUntil: "load" });
@@ -63,7 +90,14 @@ try {
   check("surface ready (engine installed)", true);
 
   const control = await browser.newPage();
-  control.on("pageerror", (e) => console.error("[control pageerror]", e.message));
+  control.on("console", (m) => {
+    const t = m.text();
+    if (t.includes("Content Security Policy")) runtimeErrors.push(`control CSP: ${t}`);
+  });
+  control.on("pageerror", (e) => {
+    runtimeErrors.push(`control: ${e.message}`);
+    console.error("[control pageerror]", e.message);
+  });
   await control.goto(`http://localhost:${stat.port}/control.html`, { waitUntil: "load" });
   const panelCode = await control.$eval("#panel-code", (el) => el.textContent.trim());
   await surface.keyboard.press("KeyH");
@@ -76,10 +110,14 @@ try {
     })()`,
     { timeout: 5000 },
   );
-  await surface.$eval("#control-code", (el, code) => {
-    el.value = code;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, panelCode);
+  await surface.$eval(
+    "#control-code",
+    (el, code) => {
+      el.value = code;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    panelCode,
+  );
   const connectBox = await surface.$eval("#control-connect", (el) => {
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
@@ -113,6 +151,7 @@ try {
   check("bpm panel change applied to live engine", state.bpm === 123);
   check("root panel change applied to live engine", state.root === 67);
   check("scale panel change applied to live engine", state.scale === "Lydian");
+  check("no surface/control runtime errors", runtimeErrors.length === 0);
 } catch (e) {
   console.error(e);
   failed = true;

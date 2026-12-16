@@ -223,7 +223,7 @@ impl MusicEngine {
         // Derive per-voice RNGs from base seed so we can reseed voices independently
         let rngs = (0..voices.len())
             .map(|i| {
-                let mix = seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let mix = seed ^ (i as u64).wrapping_mul(SEED_MIX_PRIME);
                 StdRng::seed_from_u64(mix)
             })
             .collect::<Vec<_>>();
@@ -279,7 +279,7 @@ impl MusicEngine {
     /// the identical sequence to constructing the engine with seed `s`.
     pub fn reseed_all(&mut self, seed: u64) {
         for (i, r) in self.rngs.iter_mut().enumerate() {
-            let mix = seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mix = seed ^ (i as u64).wrapping_mul(SEED_MIX_PRIME);
             *r = StdRng::seed_from_u64(mix);
         }
     }
@@ -314,7 +314,7 @@ impl MusicEngine {
     pub fn generate_step(&mut self, start_time: f64, out_events: &mut Vec<NoteEvent>) {
         let step = self.step_counter;
         self.step_counter = self.step_counter.wrapping_add(1);
-        let phrase_idx = ((step / 6) as usize) % PHRASE_ROOT_SHIFTS.len();
+        let phrase_idx = ((step / PHRASE_STEP_LEN) as usize) % PHRASE_ROOT_SHIFTS.len();
         let phrase_shift = PHRASE_ROOT_SHIFTS[phrase_idx];
 
         for (i, voice) in self.voices.iter().enumerate() {
@@ -326,6 +326,7 @@ impl MusicEngine {
             }
             let octave12 = (self.configs[i].octave_offset * 12) as f32;
             let root_midi = self.params.root_midi as f32;
+            let profile = voice_profile(i);
 
             // A single-degree scale is the degenerate "drone" case: every step plays
             // that one pitch, so the polymeter/accent/contour layers are bypassed.
@@ -339,14 +340,18 @@ impl MusicEngine {
                 }
                 midi = root_midi + scale[0] + octave12;
             } else {
-                let (steps, hits, rotate) = polymeter_for_voice(i);
-                let hard_gate = euclidean_gate(step, steps, hits, rotate);
-                let swing = 0.5 + 0.5 * (step as f32 * (0.09 + i as f32 * 0.03)).sin();
+                let polymeter = polymeter_for_voice(i);
+                let hard_gate =
+                    euclidean_gate(step, polymeter.steps, polymeter.hits, polymeter.rotate);
+                let swing = 0.5
+                    + 0.5
+                        * (step as f32 * (SWING_FREQ_BASE + i as f32 * SWING_FREQ_VOICE_STEP))
+                            .sin();
                 let travel = 0.5
                     + 0.5
-                        * (step as f32 * (0.07 + i as f32 * 0.04)
-                            + voice.position.x * 1.3
-                            + voice.position.z * 0.9)
+                        * (step as f32 * (TRAVEL_FREQ_BASE + i as f32 * TRAVEL_FREQ_VOICE_STEP)
+                            + voice.position.x * TRAVEL_POS_X_W
+                            + voice.position.z * TRAVEL_POS_Z_W)
                             .cos();
                 gate = (GATE_HARD_W * hard_gate + GATE_SWING_W * swing + GATE_TRAVEL_W * travel)
                     .clamp(0.0, 1.0);
@@ -365,16 +370,16 @@ impl MusicEngine {
                 let scale_pos = phase.rem_euclid(scale_len as i32);
                 let mut degree = scale[scale_pos as usize];
                 if accent > ACCENT_OCTAVE_THRESHOLD && rng.gen::<f32>() < ACCENT_OCTAVE_CHANCE {
-                    degree += 12.0;
+                    degree += SEMITONES_PER_OCTAVE;
                 }
 
-                let contour = CONTOUR_DEPTH * (step as f32 * (0.14 + i as f32 * 0.04)).sin();
-                let register = match i {
-                    0 if gate > 0.78 => -12.0,
-                    0 => -24.0,
-                    1 => 0.0,
-                    _ if gate > 0.72 => 12.0,
-                    _ => 24.0,
+                let contour = CONTOUR_DEPTH
+                    * (step as f32 * (CONTOUR_FREQ_BASE + i as f32 * CONTOUR_FREQ_VOICE_STEP))
+                        .sin();
+                let register = if gate > profile.register_high_gate {
+                    profile.register_high_offset
+                } else {
+                    profile.register_low_offset
                 };
                 let micro_drift = (rng.gen::<f32>() - 0.5) * MICRO_DRIFT_DEPTH;
                 midi =
@@ -382,21 +387,16 @@ impl MusicEngine {
             }
             let freq = MidiNote(midi).to_freq(self.params.detune_cents);
 
-            let (vel_base, vel_span, dur_scale, staccato) = match i {
-                0 => (0.48, 0.34, 1.45, 0.28),
-                1 => (0.30, 0.40, 0.88, 0.48),
-                _ => (0.24, 0.52, 0.54, 0.70),
-            };
-            let vel = (vel_base
-                + vel_span
+            let vel = (profile.vel_base
+                + profile.vel_span
                     * (VEL_GATE_W * gate
                         + VEL_ACCENT_W * accent
                         + VEL_RANDOM_W * rng.gen::<f32>()))
             .clamp(0.0, 1.0);
-            let sustain = (1.0 - staccato * gate).clamp(SUSTAIN_MIN, SUSTAIN_MAX);
+            let sustain = (1.0 - profile.staccato * gate).clamp(SUSTAIN_MIN, SUSTAIN_MAX);
             let jitter = JITTER_BASE + JITTER_SPAN * rng.gen::<f32>();
-            let dur =
-                (self.configs[i].base_duration * dur_scale * sustain * jitter).max(DUR_MIN_SEC);
+            let dur = (self.configs[i].base_duration * profile.dur_scale * sustain * jitter)
+                .max(DUR_MIN_SEC);
             out_events.push(NoteEvent {
                 voice_index: i,
                 frequency_hz: freq,
@@ -409,8 +409,19 @@ impl MusicEngine {
 }
 
 // --- Generative tuning -----------------------------------------------------
-// Weights and thresholds that shape per-step note generation, named here instead
-// of inline so the musical behavior is legible and tweakable in one place.
+// Weights, thresholds, and per-voice profiles that shape per-step note
+// generation, named here instead of inline so the musical behavior is legible
+// and tweakable in one place.
+const SEED_MIX_PRIME: u64 = 0x9E37_79B9_7F4A_7C15;
+const PHRASE_STEP_LEN: u64 = 6;
+
+const SWING_FREQ_BASE: f32 = 0.09;
+const SWING_FREQ_VOICE_STEP: f32 = 0.03;
+const TRAVEL_FREQ_BASE: f32 = 0.07;
+const TRAVEL_FREQ_VOICE_STEP: f32 = 0.04;
+const TRAVEL_POS_X_W: f32 = 1.3;
+const TRAVEL_POS_Z_W: f32 = 0.9;
+
 const GATE_HARD_W: f32 = 0.62; // Euclidean hard-gate weight in the gate blend
 const GATE_SWING_W: f32 = 0.24;
 const GATE_TRAVEL_W: f32 = 0.14;
@@ -423,6 +434,8 @@ const PROB_MAX: f32 = 0.98;
 const ACCENT_OCTAVE_THRESHOLD: f32 = 0.84; // accent above this can jump an octave
 const ACCENT_OCTAVE_CHANCE: f32 = 0.24;
 const CONTOUR_DEPTH: f32 = 0.42;
+const CONTOUR_FREQ_BASE: f32 = 0.14;
+const CONTOUR_FREQ_VOICE_STEP: f32 = 0.04;
 const MICRO_DRIFT_DEPTH: f32 = 0.14;
 const VEL_GATE_W: f32 = 0.58;
 const VEL_ACCENT_W: f32 = 0.22;
@@ -432,6 +445,101 @@ const SUSTAIN_MAX: f32 = 1.35;
 const JITTER_BASE: f32 = 0.72;
 const JITTER_SPAN: f32 = 0.48;
 const DUR_MIN_SEC: f32 = 0.04;
+
+const ACCENT_CYCLE_BASE: u64 = 16;
+const ACCENT_CYCLE_VOICE_STEP: u64 = 3;
+const ACCENT_PHASE_VOICE_STEP: u64 = 3;
+const ACCENT_HARD_STEP_DIVISOR: u64 = 4;
+const ACCENT_HARD_PEAK: f32 = 1.0;
+const ACCENT_HARD_MID: f32 = 0.58;
+const ACCENT_HARD_LOW: f32 = 0.24;
+const ACCENT_SWING_FREQ_BASE: f32 = 0.11;
+const ACCENT_SWING_FREQ_VOICE_STEP: f32 = 0.04;
+const ACCENT_HARD_W: f32 = 0.65;
+const ACCENT_SWING_W: f32 = 0.35;
+
+const A4_HZ: f32 = 440.0;
+const A4_MIDI: f32 = 69.0;
+const SEMITONES_PER_OCTAVE: f32 = 12.0;
+const CENTS_PER_SEMITONE: f32 = 100.0;
+
+/// Per-voice register, velocity, duration, and articulation profile.
+#[derive(Clone, Copy)]
+struct VoiceProfile {
+    register_high_gate: f32,
+    register_high_offset: f32,
+    register_low_offset: f32,
+    vel_base: f32,
+    vel_span: f32,
+    dur_scale: f32,
+    staccato: f32,
+}
+
+const VOICE_PROFILES: [VoiceProfile; 3] = [
+    // Bass
+    VoiceProfile {
+        register_high_gate: 0.78,
+        register_high_offset: -12.0,
+        register_low_offset: -24.0,
+        vel_base: 0.48,
+        vel_span: 0.34,
+        dur_scale: 1.45,
+        staccato: 0.28,
+    },
+    // Mid
+    VoiceProfile {
+        register_high_gate: 0.0,
+        register_high_offset: 0.0,
+        register_low_offset: 0.0,
+        vel_base: 0.30,
+        vel_span: 0.40,
+        dur_scale: 0.88,
+        staccato: 0.48,
+    },
+    // High / lead
+    VoiceProfile {
+        register_high_gate: 0.72,
+        register_high_offset: 12.0,
+        register_low_offset: 24.0,
+        vel_base: 0.24,
+        vel_span: 0.52,
+        dur_scale: 0.54,
+        staccato: 0.70,
+    },
+];
+
+fn voice_profile(voice_index: usize) -> VoiceProfile {
+    VOICE_PROFILES[voice_index.min(VOICE_PROFILES.len() - 1)]
+}
+
+#[derive(Clone, Copy)]
+struct PolymeterPattern {
+    steps: u32,
+    hits: u32,
+    rotate: u32,
+}
+
+const POLYMETER_PATTERNS: [PolymeterPattern; 3] = [
+    PolymeterPattern {
+        steps: 13,
+        hits: 5,
+        rotate: 0,
+    },
+    PolymeterPattern {
+        steps: 11,
+        hits: 7,
+        rotate: 2,
+    },
+    PolymeterPattern {
+        steps: 17,
+        hits: 4,
+        rotate: 5,
+    },
+];
+
+const MOTIF_BASS: [i32; 12] = [0, 2, -1, 4, 0, 3, -2, 5, 1, -1, 3, 0];
+const MOTIF_MID: [i32; 9] = [0, 1, 3, 2, -1, 4, 1, 2, 0];
+const MOTIF_HIGH: [i32; 10] = [0, 4, 2, 5, 1, 6, 3, 5, 2, 4];
 
 /// Maximum grid steps the scheduler catches up in a single `tick`, bounding the
 /// note flood after a long stall (a backgrounded, rAF-throttled tab).
@@ -455,38 +563,34 @@ fn euclidean_gate(step: u64, steps: u32, hits: u32, rotate: u32) -> f32 {
     }
 }
 
-fn polymeter_for_voice(voice_index: usize) -> (u32, u32, u32) {
-    match voice_index % 3 {
-        0 => (13, 5, 0),
-        1 => (11, 7, 2),
-        _ => (17, 4, 5),
-    }
+fn polymeter_for_voice(voice_index: usize) -> PolymeterPattern {
+    POLYMETER_PATTERNS[voice_index % POLYMETER_PATTERNS.len()]
 }
 
 fn motif_for_voice(voice_index: usize, step: u64) -> i32 {
-    const M0: [i32; 12] = [0, 2, -1, 4, 0, 3, -2, 5, 1, -1, 3, 0];
-    const M1: [i32; 9] = [0, 1, 3, 2, -1, 4, 1, 2, 0];
-    const M2: [i32; 10] = [0, 4, 2, 5, 1, 6, 3, 5, 2, 4];
-
     match voice_index % 3 {
-        0 => M0[step as usize % M0.len()],
-        1 => M1[step as usize % M1.len()],
-        _ => M2[step as usize % M2.len()],
+        0 => MOTIF_BASS[step as usize % MOTIF_BASS.len()],
+        1 => MOTIF_MID[step as usize % MOTIF_MID.len()],
+        _ => MOTIF_HIGH[step as usize % MOTIF_HIGH.len()],
     }
 }
 
 fn accent_gate(step: u64, voice_index: usize) -> f32 {
-    let cycle = 16 + voice_index as u64 * 3;
-    let phase = (step + 3 * voice_index as u64) % cycle;
+    let cycle = ACCENT_CYCLE_BASE + voice_index as u64 * ACCENT_CYCLE_VOICE_STEP;
+    let phase = (step + ACCENT_PHASE_VOICE_STEP * voice_index as u64) % cycle;
     let hard = if phase == 0 || phase == cycle / 2 {
-        1.0
-    } else if phase.is_multiple_of(4) {
-        0.58
+        ACCENT_HARD_PEAK
+    } else if phase.is_multiple_of(ACCENT_HARD_STEP_DIVISOR) {
+        ACCENT_HARD_MID
     } else {
-        0.24
+        ACCENT_HARD_LOW
     };
-    let swing = 0.5 + 0.5 * (step as f32 * (0.11 + voice_index as f32 * 0.04)).cos();
-    (0.65 * hard + 0.35 * swing).clamp(0.0, 1.0)
+    let swing = 0.5
+        + 0.5
+            * (step as f32
+                * (ACCENT_SWING_FREQ_BASE + voice_index as f32 * ACCENT_SWING_FREQ_VOICE_STEP))
+                .cos();
+    (ACCENT_HARD_W * hard + ACCENT_SWING_W * swing).clamp(0.0, 1.0)
 }
 
 /// Convert a MIDI note number to Hertz (A4=440 Hz).
@@ -494,7 +598,7 @@ fn accent_gate(step: u64, voice_index: usize) -> f32 {
 /// Monotonic and exhibits octave symmetry: +12 semitones doubles the frequency.
 /// Supports fractional MIDI values for microtonal precision.
 pub fn midi_to_hz(midi: f32) -> f32 {
-    440.0 * (2.0_f32).powf((midi - 69.0) / 12.0)
+    A4_HZ * (2.0_f32).powf((midi - A4_MIDI) / SEMITONES_PER_OCTAVE)
 }
 
 /// Convert a MIDI note number to Hertz with detune offset in cents.
@@ -504,8 +608,8 @@ pub fn midi_to_hz(midi: f32) -> f32 {
 /// - Negative values lower the pitch (e.g., -50¢ = quarter tone flat)
 /// - Range: -200 to +200 cents (±2 semitones)
 pub fn midi_to_hz_with_detune(midi: f32, detune_cents: f32) -> f32 {
-    let clamped_detune = detune_cents.clamp(-200.0, 200.0);
-    let detune_semitones = clamped_detune / 100.0;
+    let clamped_detune = detune_cents.clamp(-Cents::LIMIT, Cents::LIMIT);
+    let detune_semitones = clamped_detune / CENTS_PER_SEMITONE;
     let adjusted_midi = midi + detune_semitones;
     midi_to_hz(adjusted_midi)
 }

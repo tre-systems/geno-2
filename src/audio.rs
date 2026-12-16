@@ -28,6 +28,8 @@ const REVERB_DECAY_TAU: f32 = 1.60;
 const REVERB_EARLY_WINDOW_SEC: f32 = 0.36;
 const REVERB_LATE_MIX: f32 = 0.38;
 const REVERB_EARLY_MIX: f32 = 0.62;
+const REVERB_SEED_LEFT: u32 = 0x1234_ABCD;
+const REVERB_SEED_RIGHT: u32 = 0x7890_FEDC;
 const REVERB_WET_GAIN: f32 = 0.20;
 const DELAY_MAX_SEC: f64 = 3.0;
 const DELAY_TIME_SEC: f32 = 0.38;
@@ -37,8 +39,12 @@ const DELAY_FEEDBACK_GAIN: f32 = 0.50;
 const DELAY_WET_GAIN: f32 = 0.26;
 const VOICE_DELAY_SEND_DEFAULT: f32 = 0.22;
 const VOICE_REVERB_SEND_DEFAULT: f32 = 0.30;
+const ANALYSER_FFT_SIZE: u32 = 256;
+const PANNER_REF_DISTANCE: f64 = 0.5;
+const PANNER_MAX_DISTANCE: f64 = 50.0;
 
 // --- Per-note synthesis tuning ---------------------------------------------
+const NOTE_MIN_LEAD_SEC: f64 = 0.001;
 const NOTE_PEAK_GAIN: f32 = 0.90; // envelope attack target, scaled by velocity
 const NOTE_START_GAIN: f32 = 0.0001;
 const NOTE_RELEASE_GAIN: f32 = 0.0008;
@@ -47,6 +53,75 @@ const NOTE_SUSTAIN_GUARD_SEC: f64 = 0.03;
 const NOTE_VOICE_END_PAD_SEC: f64 = 0.06;
 const CHORUS_START_OFFSET_SEC: f64 = 0.0015;
 const GLIDE_TIME_CHORUS_SCALE: f64 = 1.1;
+
+/// Per-waveform pitch-glide, chorus detune, and ADSR-style envelope profile.
+#[derive(Clone, Copy)]
+struct SynthProfile {
+    glide_mul: f32,
+    glide_time_sec: f64,
+    chorus_detune_cents: f32,
+    attack_sec: f64,
+    sustain_level: f32,
+    release_tail_sec: f64,
+}
+
+const SAW_PROFILE: SynthProfile = SynthProfile {
+    glide_mul: 1.05,
+    glide_time_sec: 0.14,
+    chorus_detune_cents: 9.0,
+    attack_sec: 0.016,
+    sustain_level: 0.56,
+    release_tail_sec: 0.62,
+};
+
+const TRIANGLE_PROFILE: SynthProfile = SynthProfile {
+    glide_mul: 0.97,
+    glide_time_sec: 0.18,
+    chorus_detune_cents: -7.0,
+    attack_sec: 0.026,
+    sustain_level: 0.64,
+    release_tail_sec: 0.78,
+};
+
+const SINE_PROFILE: SynthProfile = SynthProfile {
+    glide_mul: 1.00,
+    glide_time_sec: 0.20,
+    chorus_detune_cents: 4.0,
+    attack_sec: 0.038,
+    sustain_level: 0.74,
+    release_tail_sec: 0.96,
+};
+
+fn synth_profile(waveform: Waveform) -> SynthProfile {
+    match waveform {
+        Waveform::Saw => SAW_PROFILE,
+        Waveform::Triangle => TRIANGLE_PROFILE,
+        Waveform::Sine => SINE_PROFILE,
+    }
+}
+
+// --- Gesture chord tuning --------------------------------------------------
+const FLARE_BASE_MIDI_OFFSET: f32 = 42.0;
+const FLARE_UVX_MIDI_SPAN: f32 = 34.0;
+const FLARE_UVY_MIDI_SPAN: f32 = 8.0;
+const FLARE_STEPS: [f32; 5] = [0.0, 7.0, 12.0, 19.0, 24.0];
+const FLARE_DURATION_BASE_SEC: f64 = 0.20;
+const FLARE_DURATION_UVY_SPAN_SEC: f64 = 0.24;
+const FLARE_DURATION_STEP_SEC: f64 = 0.12;
+const FLARE_VEL_BASE: f32 = 0.30;
+const FLARE_VEL_UVY_SPAN: f32 = 0.24;
+const FLARE_VEL_STEP: f32 = 0.04;
+
+const CARVE_BASE_MIDI_OFFSET: f32 = 43.0;
+const CARVE_ANGLE_MIDI_SPAN: f32 = 30.0;
+const CARVE_UVY_MIDI_SPAN: f32 = 5.0;
+const CARVE_ACCENTS: [f32; 5] = [0.0, 4.0, 9.0, 14.0, 19.0];
+const CARVE_VEL_BASE: f32 = 0.34;
+const CARVE_VEL_MOTION_SPAN: f32 = 0.22;
+const CARVE_VEL_STEP: f32 = 0.03;
+const CARVE_DUR_BASE_SEC: f64 = 0.24;
+const CARVE_DUR_STEP_SEC: f64 = 0.11;
+const CARVE_DUR_UVY_SPAN_SEC: f64 = 0.16;
 
 pub struct FxBuses {
     pub master_gain: web::GainNode,
@@ -168,7 +243,11 @@ pub fn build_fx_buses(audio_ctx: &web::BaseAudioContext) -> anyhow::Result<FxBus
                 let mut buf: Vec<f32> = vec![0.0; len as usize];
                 let mut t = 0.0_f32;
                 // Per-channel xorshift32 state for deterministic noise.
-                let mut seed: u32 = if ch == 0 { 0x1234ABCD } else { 0x7890FEDC };
+                let mut seed: u32 = if ch == 0 {
+                    REVERB_SEED_LEFT
+                } else {
+                    REVERB_SEED_RIGHT
+                };
                 for sample in buf.iter_mut() {
                     seed ^= seed << 13;
                     seed ^= seed >> 17;
@@ -272,57 +351,38 @@ pub fn trigger_one_shot(
     if let Ok(g) = web::GainNode::new(audio_ctx) {
         g.gain().set_value(0.0);
         // Honour the scheduled start time; never schedule in the past.
-        let t0 = start_time.max(now + 0.001);
-        let (glide_mul, glide_time, chorus_detune) = match waveform {
-            Waveform::Saw => (1.05, 0.14, 9.0),
-            Waveform::Triangle => (0.97, 0.18, -7.0),
-            Waveform::Sine => (1.00, 0.20, 4.0),
-        };
+        let t0 = start_time.max(now + NOTE_MIN_LEAD_SEC);
+        let profile = synth_profile(waveform);
         _ = src_main
             .frequency()
-            .set_value_at_time(frequency_hz * glide_mul, t0);
+            .set_value_at_time(frequency_hz * profile.glide_mul, t0);
         _ = src_main
             .frequency()
-            .linear_ramp_to_value_at_time(frequency_hz, t0 + glide_time);
+            .linear_ramp_to_value_at_time(frequency_hz, t0 + profile.glide_time_sec);
 
         if let Some(chorus) = &src_chorus {
-            chorus.detune().set_value(chorus_detune);
+            chorus.detune().set_value(profile.chorus_detune_cents);
             _ = chorus
                 .frequency()
-                .set_value_at_time(frequency_hz * (2.0 - glide_mul), t0);
+                .set_value_at_time(frequency_hz * (2.0 - profile.glide_mul), t0);
             _ = chorus.frequency().linear_ramp_to_value_at_time(
                 frequency_hz,
-                t0 + glide_time * GLIDE_TIME_CHORUS_SCALE,
+                t0 + profile.glide_time_sec * GLIDE_TIME_CHORUS_SCALE,
             );
         }
 
-        let attack = match waveform {
-            Waveform::Saw => 0.016,
-            Waveform::Triangle => 0.026,
-            Waveform::Sine => 0.038,
-        };
-        let sustain_k = match waveform {
-            Waveform::Saw => 0.56,
-            Waveform::Triangle => 0.64,
-            Waveform::Sine => 0.74,
-        };
-        let release_tail = match waveform {
-            Waveform::Saw => 0.62,
-            Waveform::Triangle => 0.78,
-            Waveform::Sine => 0.96,
-        };
         let sustain_t =
             (t0 + duration_sec * NOTE_SUSTAIN_FRAC).min(t0 + duration_sec - NOTE_SUSTAIN_GUARD_SEC);
-        let end_t = t0 + duration_sec + release_tail;
+        let end_t = t0 + duration_sec + profile.release_tail_sec;
         ACTIVE_VOICE_ENDS.with(|ends| ends.borrow_mut().push(end_t + NOTE_VOICE_END_PAD_SEC));
 
         _ = g.gain().set_value_at_time(NOTE_START_GAIN, t0);
         _ = g
             .gain()
-            .linear_ramp_to_value_at_time(velocity * NOTE_PEAK_GAIN, t0 + attack);
+            .linear_ramp_to_value_at_time(velocity * NOTE_PEAK_GAIN, t0 + profile.attack_sec);
         _ = g
             .gain()
-            .linear_ramp_to_value_at_time(velocity * sustain_k, sustain_t);
+            .linear_ramp_to_value_at_time(velocity * profile.sustain_level, sustain_t);
         _ = g
             .gain()
             .exponential_ramp_to_value_at_time(NOTE_RELEASE_GAIN, end_t);
@@ -353,7 +413,7 @@ pub fn create_analyser(
     let analyser: Option<web::AnalyserNode> = web::AnalyserNode::new(audio_ctx).ok();
     let buf: Rc<RefCell<Vec<f32>>> = Rc::new(RefCell::new(Vec::new()));
     if let Some(a) = &analyser {
-        a.set_fft_size(256);
+        a.set_fft_size(ANALYSER_FFT_SIZE);
         let bins = a.frequency_bin_count() as usize;
         buf.borrow_mut().resize(bins, 0.0);
     }
@@ -377,8 +437,8 @@ pub fn wire_voices(
         let panner = named(web::PannerNode::new(audio_ctx), "PannerNode")?;
         panner.set_panning_model(web::PanningModelType::Hrtf);
         panner.set_distance_model(web::DistanceModelType::Inverse);
-        panner.set_ref_distance(0.5);
-        panner.set_max_distance(50.0);
+        panner.set_ref_distance(PANNER_REF_DISTANCE);
+        panner.set_max_distance(PANNER_MAX_DISTANCE);
         panner.position_x().set_value(pos.x as f32);
         panner.position_y().set_value(pos.y as f32);
         panner.position_z().set_value(pos.z as f32);
@@ -423,17 +483,18 @@ pub fn emit_flare_chord(
     uvx: f32,
     uvy: f32,
 ) {
-    let base_midi = 42.0 + uvx * 34.0 + (0.5 - uvy) * 8.0;
-    let steps: [f32; 5] = [0.0, 7.0, 12.0, 19.0, 24.0];
-    let duration_base = 0.20 + 0.24 * (1.0 - uvy as f64);
+    let base_midi =
+        FLARE_BASE_MIDI_OFFSET + uvx * FLARE_UVX_MIDI_SPAN + (0.5 - uvy) * FLARE_UVY_MIDI_SPAN;
+    let duration_base = FLARE_DURATION_BASE_SEC + FLARE_DURATION_UVY_SPAN_SEC * (1.0 - uvy as f64);
     let now = audio_ctx.current_time();
     let voice_len = voice_gains.len().max(1);
-    for (i, step) in steps.iter().enumerate() {
+    for (i, step) in FLARE_STEPS.iter().enumerate() {
         let vi = i % voice_len;
         let wf = engine.configs[vi % engine.configs.len()].waveform;
         let freq = MidiNote(base_midi + step).to_freq(Cents::default());
-        let vel = (0.30 + 0.24 * (1.0 - uvy) + i as f32 * 0.04).clamp(0.0, 1.0);
-        let dur = duration_base + 0.12 * (i % 3) as f64;
+        let vel = (FLARE_VEL_BASE + FLARE_VEL_UVY_SPAN * (1.0 - uvy) + i as f32 * FLARE_VEL_STEP)
+            .clamp(0.0, 1.0);
+        let dur = duration_base + FLARE_DURATION_STEP_SEC * (i % 3) as f64;
         trigger_one_shot(
             audio_ctx,
             now,
@@ -462,16 +523,20 @@ pub fn emit_carve_chord(
     motion_n: f32,
     angle01: f32,
 ) {
-    let base_midi = 43.0 + angle01 * 30.0 + (0.5 - uvy) * 5.0;
-    let accents: [f32; 5] = [0.0, 4.0, 9.0, 14.0, 19.0];
+    let base_midi = CARVE_BASE_MIDI_OFFSET
+        + angle01 * CARVE_ANGLE_MIDI_SPAN
+        + (0.5 - uvy) * CARVE_UVY_MIDI_SPAN;
     let now = audio_ctx.current_time();
     let voice_len = voice_gains.len().max(1);
-    for (i, interval) in accents.iter().enumerate() {
+    for (i, interval) in CARVE_ACCENTS.iter().enumerate() {
         let vi = i % voice_len;
         let wf = engine.configs[vi % engine.configs.len()].waveform;
         let freq = MidiNote(base_midi + interval).to_freq(Cents::default());
-        let vel = (0.34 + 0.22 * motion_n + i as f32 * 0.03).clamp(0.0, 1.0);
-        let dur = 0.24 + 0.11 * (i % 3) as f64 + 0.16 * (1.0 - uvy as f64);
+        let vel = (CARVE_VEL_BASE + CARVE_VEL_MOTION_SPAN * motion_n + i as f32 * CARVE_VEL_STEP)
+            .clamp(0.0, 1.0);
+        let dur = CARVE_DUR_BASE_SEC
+            + CARVE_DUR_STEP_SEC * (i % 3) as f64
+            + CARVE_DUR_UVY_SPAN_SEC * (1.0 - uvy as f64);
         trigger_one_shot(
             audio_ctx,
             now,

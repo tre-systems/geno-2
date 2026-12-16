@@ -1,6 +1,7 @@
 use crate::render_profile::PassTimingsMs;
 use crate::render_scale::RenderScaleController;
 use glam::Vec3;
+use std::sync::Arc;
 use web_sys as web;
 
 mod helpers;
@@ -155,7 +156,18 @@ impl<'a> GpuState<'a> {
                     )
                 })?
         };
+        device.on_uncaptured_error(Arc::new(|err| {
+            log::error!("WebGPU uncaptured error: {err}");
+        }));
         let timestamp_supported = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let adapter_info = adapter.get_info();
+        log::info!(
+            "WebGPU adapter: {} ({:?}, {:?}) timestamps={}",
+            adapter_info.name,
+            adapter_info.device_type,
+            adapter_info.backend,
+            timestamp_supported
+        );
         let profiling_enabled = initial_profiling && timestamp_supported;
         let profiler = if profiling_enabled {
             Some(profiler::GpuProfiler::new(&device, &queue))
@@ -324,6 +336,10 @@ impl<'a> GpuState<'a> {
 
     pub fn profiling_enabled(&self) -> bool {
         self.profiling_enabled
+            && !self
+                .profiler
+                .as_ref()
+                .is_some_and(profiler::GpuProfiler::is_disabled)
     }
 
     pub fn gpu_pass_timings_ms(&self) -> Option<PassTimingsMs> {

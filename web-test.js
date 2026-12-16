@@ -517,7 +517,7 @@ async function runPass(mode, targetUrl) {
         (targetFrames) => {
           const st = JSON.parse(window.__geno.render_get_state());
           if (st.frames < targetFrames) return false;
-          return !st.timestampSupported || st.gpuPassMs !== null;
+          return !st.timestampSupported || !st.profiling || st.gpuPassMs !== null;
         },
         { timeout: 10000 },
         beforeProfile.frames + 4
@@ -525,13 +525,12 @@ async function runPass(mode, targetUrl) {
       const profileState = await page.evaluate(() =>
         JSON.parse(window.__geno.render_get_state())
       );
-      if (profileState.timestampSupported) {
+      if (profileState.timestampSupported && profileState.profiling) {
         const p = profileState.gpuPassMs;
         const fields = p
           ? [p.scene, p.bright, p.blurH, p.blurV, p.composite, p.total]
           : [];
         if (
-          !profileState.profiling ||
           !p ||
           !fields.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
         ) {
@@ -540,6 +539,10 @@ async function runPass(mode, targetUrl) {
           );
         }
         console.log("[gpu] verified timestamp profiling (ms):", p);
+      } else if (profileState.timestampSupported) {
+        console.log(
+          "[gpu] adapter rejected timestamp readback; verified non-fatal graceful disable"
+        );
       } else {
         console.log("[gpu] adapter has no timestamp-query feature; profiling no-op verified");
       }

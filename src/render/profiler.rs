@@ -9,12 +9,16 @@ use crate::render_profile::{
 use std::cell::Cell;
 use std::rc::Rc;
 
+const QUERY_BUFFER_ALLOC_BYTES: u64 = 256;
+const MAX_READBACK_FAILURES: u32 = 3;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadbackState {
     Idle,
     Pending,
     Ready,
     Failed,
+    Disabled,
 }
 
 pub(crate) struct GpuProfiler {
@@ -23,6 +27,7 @@ pub(crate) struct GpuProfiler {
     readback_buf: wgpu::Buffer,
     timestamp_period_ns: f32,
     state: Rc<Cell<ReadbackState>>,
+    consecutive_failures: u32,
     latest: Option<PassTimingsMs>,
 }
 
@@ -35,13 +40,13 @@ impl GpuProfiler {
         });
         let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timestamps_resolve"),
-            size: TIMESTAMP_BUFFER_BYTES,
+            size: QUERY_BUFFER_ALLOC_BYTES,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu_timestamps_readback"),
-            size: TIMESTAMP_BUFFER_BYTES,
+            size: QUERY_BUFFER_ALLOC_BYTES,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -51,6 +56,7 @@ impl GpuProfiler {
             readback_buf,
             timestamp_period_ns: queue.get_timestamp_period(),
             state: Rc::new(Cell::new(ReadbackState::Idle)),
+            consecutive_failures: 0,
             latest: None,
         }
     }
@@ -61,7 +67,10 @@ impl GpuProfiler {
         match self.state.get() {
             ReadbackState::Ready => {
                 {
-                    let view = self.readback_buf.slice(..).get_mapped_range();
+                    let view = self
+                        .readback_buf
+                        .slice(0..TIMESTAMP_BUFFER_BYTES)
+                        .get_mapped_range();
                     if view.len() >= TIMESTAMP_BUFFER_BYTES as usize {
                         let mut ticks = [0u64; 10];
                         let (chunks, _) = view.as_chunks::<8>();
@@ -72,15 +81,33 @@ impl GpuProfiler {
                     }
                 }
                 self.readback_buf.unmap();
+                self.consecutive_failures = 0;
                 self.state.set(ReadbackState::Idle);
                 true
             }
             ReadbackState::Failed => {
-                self.state.set(ReadbackState::Idle);
-                true
+                // Always unmap so wgpu resets its internal MapContext even when
+                // the underlying mapAsync promise rejected.
+                self.readback_buf.unmap();
+                self.consecutive_failures += 1;
+                if self.consecutive_failures >= MAX_READBACK_FAILURES {
+                    log::warn!(
+                        "[profiler] GPU timestamp readback failed {} times; disabling profiler",
+                        self.consecutive_failures
+                    );
+                    self.state.set(ReadbackState::Disabled);
+                    false
+                } else {
+                    log::warn!(
+                        "[profiler] GPU timestamp readback failed (attempt {}); retrying",
+                        self.consecutive_failures
+                    );
+                    self.state.set(ReadbackState::Idle);
+                    true
+                }
             }
             ReadbackState::Idle => true,
-            ReadbackState::Pending => false,
+            ReadbackState::Pending | ReadbackState::Disabled => false,
         }
     }
 
@@ -113,7 +140,7 @@ impl GpuProfiler {
         self.state.set(ReadbackState::Pending);
         let state = self.state.clone();
         self.readback_buf
-            .slice(..)
+            .slice(0..TIMESTAMP_BUFFER_BYTES)
             .map_async(wgpu::MapMode::Read, move |res| {
                 state.set(if res.is_ok() {
                     ReadbackState::Ready
@@ -121,6 +148,10 @@ impl GpuProfiler {
                     ReadbackState::Failed
                 });
             });
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.state.get() == ReadbackState::Disabled
     }
 
     pub(crate) fn latest(&self) -> Option<PassTimingsMs> {

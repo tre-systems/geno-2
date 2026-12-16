@@ -64,8 +64,9 @@ impl GpuProfiler {
                     let view = self.readback_buf.slice(..).get_mapped_range();
                     if view.len() >= TIMESTAMP_BUFFER_BYTES as usize {
                         let mut ticks = [0u64; 10];
-                        for (slot, chunk) in ticks.iter_mut().zip(view.chunks_exact(8)) {
-                            *slot = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+                        let (chunks, _) = view.as_chunks::<8>();
+                        for (slot, chunk) in ticks.iter_mut().zip(chunks) {
+                            *slot = u64::from_le_bytes(*chunk);
                         }
                         self.latest = Some(decode_pass_timings(&ticks, self.timestamp_period_ns));
                     }

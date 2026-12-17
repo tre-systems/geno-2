@@ -20,6 +20,7 @@ const requiredFiles = [
   "sentry.js",
   "sitemap.xml",
   "social-preview.png",
+  "xl3.mjs",
 ];
 const forbiddenFiles = [
   "pkg/LICENSE",

@@ -208,6 +208,19 @@ pub struct LatticeBed {
     pub air_gain: web::GainNode,
 }
 
+/// Continuous bowed/ribbon play voice glued directly to the live mouse/touch
+/// cursor while held down — silent at rest, blooms immediately into the
+/// foreground on press so playing the canvas feels unmistakably physical.
+#[derive(Clone)]
+pub struct CursorVoice {
+    pub main_osc: web::OscillatorNode,
+    pub body_osc: web::OscillatorNode,
+    pub vib_gain: web::GainNode,
+    pub filter: web::BiquadFilterNode,
+    pub gain: web::GainNode,
+    pub pan: web::StereoPannerNode,
+}
+
 pub struct FxBuses {
     pub master_gain: web::GainNode,
     pub master_lp: web::BiquadFilterNode,
@@ -223,6 +236,7 @@ pub struct FxBuses {
     pub delay_fb_rl: web::GainNode,
     pub delay_wet: web::GainNode,
     pub bed: LatticeBed,
+    pub cursor: CursorVoice,
 }
 
 pub struct VoiceRouting {
@@ -566,6 +580,73 @@ fn build_lattice_bed(
     })
 }
 
+fn build_cursor_voice(
+    audio_ctx: &web::BaseAudioContext,
+    master_gain: &web::GainNode,
+    delay_in: &web::GainNode,
+    reverb_in: &web::GainNode,
+    initial_hz: f32,
+) -> anyhow::Result<CursorVoice> {
+    let main_osc = named(web::OscillatorNode::new(audio_ctx), "Cursor main osc")?;
+    main_osc.set_type(web::OscillatorType::Triangle);
+    main_osc.frequency().set_value(initial_hz);
+
+    let body_osc = named(web::OscillatorNode::new(audio_ctx), "Cursor body osc")?;
+    body_osc.set_type(web::OscillatorType::Sawtooth);
+    body_osc.frequency().set_value(initial_hz);
+    body_osc.detune().set_value(5.0);
+    let body_gain = create_gain(audio_ctx, 0.36, "Cursor body gain")?;
+
+    // Expressive vibrato LFO (deepened by cursor motion speed)
+    let vib_gain = create_gain(audio_ctx, 3.0, "Cursor vibrato gain")?;
+    if let Ok(vib_lfo) = web::OscillatorNode::new(audio_ctx) {
+        vib_lfo.set_type(web::OscillatorType::Sine);
+        vib_lfo.frequency().set_value(5.2);
+        _ = vib_lfo.connect_with_audio_node(&vib_gain);
+        _ = vib_gain.connect_with_audio_param(&main_osc.detune());
+        _ = vib_gain.connect_with_audio_param(&body_osc.detune());
+        _ = vib_lfo.start();
+    }
+
+    let filter = create_biquad(
+        audio_ctx,
+        web::BiquadFilterType::Lowpass,
+        1400.0,
+        2.6,
+        None,
+        "Cursor resonant LP",
+    )?;
+    let gain = create_gain(audio_ctx, 0.0, "Cursor gain")?;
+    let pan = named(web::StereoPannerNode::new(audio_ctx), "Cursor pan")?;
+    pan.pan().set_value(0.0);
+
+    let delay_send = create_gain(audio_ctx, 0.42, "Cursor delay send")?;
+    let reverb_send = create_gain(audio_ctx, 0.48, "Cursor reverb send")?;
+
+    _ = main_osc.connect_with_audio_node(&filter);
+    _ = body_osc.connect_with_audio_node(&body_gain);
+    _ = body_gain.connect_with_audio_node(&filter);
+    _ = filter.connect_with_audio_node(&gain);
+    _ = gain.connect_with_audio_node(&pan);
+    _ = pan.connect_with_audio_node(master_gain);
+    _ = pan.connect_with_audio_node(&delay_send);
+    _ = delay_send.connect_with_audio_node(delay_in);
+    _ = pan.connect_with_audio_node(&reverb_send);
+    _ = reverb_send.connect_with_audio_node(reverb_in);
+
+    _ = main_osc.start();
+    _ = body_osc.start();
+
+    Ok(CursorVoice {
+        main_osc,
+        body_osc,
+        vib_gain,
+        filter,
+        gain,
+        pan,
+    })
+}
+
 pub fn build_fx_buses(
     audio_ctx: &web::BaseAudioContext,
     initial_sub: Frequency,
@@ -738,6 +819,15 @@ pub fn build_fx_buses(
         initial_pad,
     )?;
 
+    // Continuous bowed/ribbon play voice glued to the live pointer
+    let cursor = build_cursor_voice(
+        audio_ctx,
+        &master_gain,
+        &delay_in,
+        &reverb_in,
+        initial_pad[2].hz(),
+    )?;
+
     Ok(FxBuses {
         master_gain,
         master_lp,
@@ -753,6 +843,7 @@ pub fn build_fx_buses(
         delay_fb_rl,
         delay_wet,
         bed,
+        cursor,
     })
 }
 
@@ -1009,8 +1100,8 @@ pub fn wire_voices(
 // tap flare strum, carve-drop cascade, and keyboard key/mode confirmation)
 // quantizes strictly to the active root, scale/tuning, and detune.
 
-/// Instant zero-latency tactile pluck fired on `pointerdown` so touching the
-/// surface feels immediately musical and connected.
+/// Instant zero-latency foreground pluck fired on `pointerdown` so touching the
+/// surface feels immediately present, stereo-placed, and musical.
 pub fn emit_touch_pluck(
     audio_ctx: &web::AudioContext,
     engine: &MusicEngine,
@@ -1029,7 +1120,9 @@ pub fn emit_touch_pluck(
     let brightness = (1.0 - uvy).clamp(0.0, 1.0);
     let freq = engine.quantize_note(uvx, -1, 2.0);
     let now = audio_ctx.current_time();
-    let wf = if uvx > 0.66 {
+    let wf = if uvx < 0.25 {
+        Waveform::Saw
+    } else if uvx > 0.68 {
         Waveform::Sine
     } else {
         Waveform::Triangle
@@ -1040,10 +1133,10 @@ pub fn emit_touch_pluck(
         OneShotNote {
             waveform: wf,
             frequency: freq,
-            velocity: (0.28 + 0.24 * brightness).clamp(0.18, 0.62),
-            duration_sec: 0.28 + 0.32 * brightness as f64,
+            velocity: (0.54 + 0.30 * brightness).clamp(0.42, 0.88),
+            duration_sec: 0.30 + 0.34 * brightness as f64,
             start_time: now,
-            brightness,
+            brightness: (0.28 + 0.72 * brightness).clamp(0.0, 1.0),
         },
         VoiceBus {
             voice_gain: &buses.voice_gains[vi],
@@ -1053,8 +1146,8 @@ pub fn emit_touch_pluck(
     );
 }
 
-/// Delicate scale-locked ribbon note emitted while gliding across the surface
-/// during single-finger carve or multi-finger play.
+/// Crisp scale-locked ribbon articulation fired whenever the held cursor
+/// crosses into a new scale degree during carve or multi-finger glide.
 pub fn emit_ribbon_note(
     audio_ctx: &web::AudioContext,
     engine: &MusicEngine,
@@ -1065,7 +1158,7 @@ pub fn emit_ribbon_note(
 ) {
     let voice_len = buses.voice_gains.len().max(1);
     let brightness = (1.0 - uvy).clamp(0.0, 1.0);
-    let freq = engine.quantize_note(uvx, 0, 2.0);
+    let freq = engine.quantize_note(uvx, -1, 2.0);
     let vi = if brightness > 0.55 {
         2 % voice_len
     } else {
@@ -1076,16 +1169,16 @@ pub fn emit_ribbon_note(
         audio_ctx,
         now,
         OneShotNote {
-            waveform: if brightness > 0.55 {
+            waveform: if brightness > 0.58 {
                 Waveform::Sine
             } else {
                 Waveform::Triangle
             },
             frequency: freq,
-            velocity: (0.20 + 0.22 * energy.clamp(0.0, 1.0) + 0.12 * brightness).clamp(0.15, 0.56),
-            duration_sec: 0.26 + 0.38 * brightness as f64,
+            velocity: (0.38 + 0.26 * energy.clamp(0.0, 1.0) + 0.14 * brightness).clamp(0.32, 0.76),
+            duration_sec: 0.26 + 0.34 * brightness as f64,
             start_time: now,
-            brightness,
+            brightness: (0.25 + 0.75 * brightness).clamp(0.0, 1.0),
         },
         VoiceBus {
             voice_gain: &buses.voice_gains[vi],

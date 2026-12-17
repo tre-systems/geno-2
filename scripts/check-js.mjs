@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 
-const files = ["sentry.js", "web-test.js", "worker.js"];
+const files = ["sentry.js", "web-test.js", "worker.js", "xl3.mjs"];
 collect("scripts", files);
 
 let failed = false;

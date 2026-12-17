@@ -1,4 +1,4 @@
-use crate::control::RenderSnapshot;
+use crate::control::{ControlHandles, PerfMacros, RenderSnapshot};
 use crate::core::MusicEngine;
 use crate::{audio, dom, events, frame, input, overlay, render};
 use glam::Vec3;
@@ -172,15 +172,7 @@ async fn init() -> anyhow::Result<()> {
             let render_forced_scale = Rc::new(Cell::new(initial_scale));
             let render_profiling = Rc::new(Cell::new(initial_profiling));
             let render_snapshot = Rc::new(RefCell::new(RenderSnapshot::default()));
-            crate::control::install(
-                engine.clone(),
-                paused.clone(),
-                master_gain.clone(),
-                audio_ctx.clone(),
-                render_forced_scale.clone(),
-                render_profiling.clone(),
-                render_snapshot.clone(),
-            );
+            let macros = Rc::new(RefCell::new(PerfMacros::default()));
             let sat_pre = fx.sat_pre.clone();
             let sat_wet = fx.sat_wet.clone();
             let sat_dry = fx.sat_dry.clone();
@@ -193,6 +185,7 @@ async fn init() -> anyhow::Result<()> {
             let delay_fb_rl = fx.delay_fb_rl.clone();
             let delay_wet = fx.delay_wet.clone();
             let bed = fx.bed.clone();
+            let cursor = fx.cursor.clone();
 
             // Per-voice master gains -> master bus, plus effect sends
             let initial_positions: Vec<Vec3> =
@@ -241,6 +234,23 @@ async fn init() -> anyhow::Result<()> {
             let drag_state = Rc::new(RefCell::new(input::DragState::default()));
             let multi_touch = Rc::new(RefCell::new(input::MultiTouchState::default()));
 
+            crate::control::install(ControlHandles {
+                engine: engine.clone(),
+                paused: paused.clone(),
+                master_gain: master_gain.clone(),
+                audio_ctx: audio_ctx.clone(),
+                canvas: canvas_for_click.clone(),
+                mouse: mouse_state.clone(),
+                queued_ripple_uv: queued_ripple_uv.clone(),
+                voice_gains: voice_gains.clone(),
+                delay_sends: delay_sends.clone(),
+                reverb_sends: reverb_sends.clone(),
+                macros: macros.clone(),
+                render_forced_scale: render_forced_scale.clone(),
+                render_profiling: render_profiling.clone(),
+                render_snapshot: render_snapshot.clone(),
+            });
+
             // Keyboard controls (with restrained acoustic confirmation cues)
             events::wire_global_keydown(events::KeyboardWiring {
                 engine: engine.clone(),
@@ -253,7 +263,7 @@ async fn init() -> anyhow::Result<()> {
                 reverb_sends: reverb_sends.clone(),
             });
 
-            // Pointer handlers (move/down/up)
+            // Pointer + wheel handlers (hover filter/pan, held ribbon voice, wheel tone/BPM)
             events::wire_input_handlers(events::InputWiring {
                 canvas: canvas_for_click.clone(),
                 engine: engine.clone(),
@@ -266,6 +276,7 @@ async fn init() -> anyhow::Result<()> {
                 reverb_sends: reverb_sends.clone(),
                 audio_ctx: audio_ctx.clone(),
                 queued_ripple_uv: queued_ripple_uv.clone(),
+                macros: macros.clone(),
             });
 
             // Optional perf bridge kept for the relay tooling; the normal
@@ -306,6 +317,8 @@ async fn init() -> anyhow::Result<()> {
                 sat_wet: sat_wet.clone(),
                 sat_dry: sat_dry.clone(),
                 bed,
+                cursor,
+                macros,
                 analyser: analyser.clone(),
                 analyser_buf: analyser_buf.clone(),
                 gpu,

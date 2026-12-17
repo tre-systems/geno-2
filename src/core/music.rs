@@ -204,6 +204,9 @@ pub struct MusicEngine {
     pub voices: Vec<VoiceState>,
     pub configs: Vec<VoiceConfig>,
     pub params: EngineParams,
+    /// Global trigger-density multiplier (`0.15..1.5`, default `1.0`) driven by
+    /// hardware/performance macros.
+    pub density_scale: f32,
     rngs: Vec<StdRng>,
     beat_accum: f64,
     grid_time: f64,
@@ -232,6 +235,7 @@ impl MusicEngine {
             voices,
             configs,
             params,
+            density_scale: 1.0,
             rngs,
             beat_accum: 0.0,
             grid_time: 0.0,
@@ -466,10 +470,12 @@ impl MusicEngine {
                 gate = (GATE_HARD_W * hard_gate + GATE_SWING_W * swing + GATE_TRAVEL_W * travel)
                     .clamp(0.0, 1.0);
                 accent = accent_gate(step, i);
-                let prob = (self.configs[i].trigger_probability * (PROB_BASE + PROB_GATE_W * gate)
+                let prob = ((self.configs[i].trigger_probability
+                    * (PROB_BASE + PROB_GATE_W * gate)
                     + PROB_ACCENT_W * accent
                     + PROB_PHRASE_W * (phrase_idx as f32 / PHRASE_DEGREE_SHIFTS.len() as f32))
-                    .clamp(PROB_MIN, PROB_MAX);
+                    * self.density_scale.clamp(0.10, 1.60))
+                .clamp(PROB_MIN, PROB_MAX);
                 if rng.gen::<f32>() >= prob {
                     continue;
                 }

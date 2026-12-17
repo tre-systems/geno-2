@@ -28,7 +28,7 @@ src/
 ├── wasm_app.rs       # Composition root: build AudioContext + engine + FX + voices + GPU, wire events, start the loop
 ├── instrument.rs     # Shared default instrument (voices, tempo, scale, seed) used by realtime + offline
 ├── offline.rs        # Headless deterministic render to a 32-bit WAV under an OfflineAudioContext
-├── control.rs        # Exported setters (bpm/detune/root/scale/seed/paused/volume/start) and render-scale/profiling controls
+├── control.rs        # Exported setters (bpm/detune/root/scale/seed/paused/volume/start), PerfMacros, and XL3/render controls
 ├── perf.rs           # Optional gesture bridge retained for relay tooling
 ├── frame.rs          # FrameContext + per-frame update (schedule → swirl → FX → spatialize → render); the rAF driver
 ├── audio.rs          # WebAudio graph: master FX buses (tone, saturation, compressor, reverb, delay), per-voice strips, note trigger
@@ -56,7 +56,8 @@ src/
 shaders/
 ├── waves.wgsl        # Fullscreen scene: swirl displacement, per-voice influence, touch marks, ripple propagation
 └── post.wgsl         # Bright-pass, separable blur, ACES tonemap composite, vignette, grain
-index.html            # Default instrument surface + help/pairing overlays + WebGPU/Audio error UI
+index.html            # Default instrument surface + help/pairing/XL3 overlays + WebGPU/Audio error UI
+xl3.mjs               # Novation Launch Control XL 3 Web MIDI driver (DAW Control + Mode 16) and Geno-2 bindings
 control.html          # Separate panel (/control): pairing code, tempo, detune, root, scale, seed, master, pause
 offline.html          # Headless harness that drives the offline WAV render
 worker.js             # Cloudflare asset worker (versioned-asset cache)
@@ -67,6 +68,7 @@ scripts/check-js.mjs       # Syntax-checks repository-owned JavaScript
 scripts/relay.mjs     # Optional Node dev relay for legacy relay tooling
 scripts/render-offline.mjs  # Drives the offline WAV render in headless Chrome (with `--check` RMS verification)
 scripts/headers-test.mjs    # Verifies `_headers` security and Cache-Control policy against `wrangler dev`
+scripts/xl3-test.mjs        # Unit tests for Launch Control XL 3 DAW/Mode 16 driver, soft pickup, and bindings
 web-test.js           # Puppeteer smoke test (fallback + SwiftShader WebGPU, forced low scale, GPU profiling, keyboard, FPS)
 ```
 
@@ -132,7 +134,7 @@ Loud note onsets also queue a visual ripple, so the picture pulses with the musi
 
 `audio.rs` builds the WebAudio graph once (`build_fx_buses`, `wire_voices`) and fires notes and scale-locked gesture voices through it (`trigger_one_shot`, `emit_touch_pluck`, `emit_ribbon_note`, `emit_flare_chord`, `emit_carve_chord`, `emit_multitouch_bloom`, `emit_key_cue`).
 
-**Per note.** A `NoteEvent` becomes a detuned oscillator pair plus a harmonic layer (sub-octave sine body on bass; fast-decaying `2×` bell overtone on mid/high voices), routed through a **key-tracked resonant lowpass filter envelope** modulated by velocity and live touch brightness, into a click-free ADSR `GainNode` feeding the voice gain, stereo delay send, and hall reverb send.
+**Per note & live cursor voice.** A `NoteEvent` becomes a detuned oscillator pair plus a harmonic layer (sub-octave sine body on bass; fast-decaying `2×` bell overtone on mid/high voices), routed through a **key-tracked resonant lowpass filter envelope** modulated by velocity and live touch brightness, into a click-free ADSR `GainNode` feeding the voice gain, stereo delay send, and hall reverb send. Alongside the scheduled voices sits a persistent **`CursorVoice`** (dual detuned triangle/saw with speed-driven vibrato, resonant LP, and stereo panner) that stays silent at rest and blooms immediately into the foreground while holding down the mouse/touch — gently ducking the autonomous sequence so live playing leads.
 
 **Living foundation bed (`LatticeBed`).** Underneath the polymetric pulses sits a continuous harmonic foundation that smoothly tracks the active root, scale, and detune and ducks when paused: a centered mono sub (`36–92 Hz` through a `110 Hz` LP), a 3-voice warm pad choir modulated by incommensurate audio-rate analog drift LFOs (`0.023 / 0.037 / 0.053 Hz`) through a touch-opened LP and `-5.5 dB @ 760 Hz` mid-dip, a wet-only 4×-oversampled Chebyshev `T2` (`2x² - 1`) octave shimmer feeding only the reverb bus, and a dark brown-weighted stereo air bed (`320 Hz` LP). A coherent `0.1 Hz` breathing LFO gently modulates the pad and master lowpass cutoffs.
 
@@ -169,10 +171,13 @@ No depth buffer; `Fifo` present (vsync). On resize or adaptive scale change, the
 
 Pointer and keyboard handlers live in `events/`; the full control list is in the [README § Controls](../README.md#controls). The pointer model (`events/pointer.rs`):
 
-- **Press (`pointerdown`) → touch pluck** — immediate zero-latency scale-quantized pluck tracked by X (pitch) and Y (brightness), plus an immediate ripple.
+- **Hover (`pointermove`) → live filter/pan hand** — vertical position tilts master/pad filter brightness and horizontal position steers the stereo field.
+- **Press (`pointerdown`) → touch pluck + cursor voice** — immediate zero-latency scale-quantized foreground pluck plus the continuous bowed/resonant `CursorVoice` blooming at the cursor while gently ducking the autonomous sequence.
 - **Tap release → flare** — a scale-locked 4-note strummed voicing (`26 ms` stagger) plus a ripple at the cursor.
-- **Hold + drag → carve** — plays scale-locked ribbon plucks as the pointer glides across the field, breathes tempo musically around the anchor BPM, applies a reversible subtle pitch bend (`±26¢`), opens filter brightness and shimmer with vertical lift, and repositions/reseeds voices.
-- **Release after a carve → drop** — locks in a new root (from drag angle) and mode (from travel/spin), cleanly returns the temporary bend to the anchor detune, reseeds all voices, and cascades a scale-locked resolution chord with a bass anchor.
+- **Hold + drag → ribbon play + carve** — glides the live `CursorVoice` across 2 scale-locked octaves with a crisp ribbon articulation whenever the pointer crosses a new scale degree, sweeps resonant filter cutoff and shimmer vertically (`220–5800 Hz`), deepens vibrato/delay throws with speed, breathes tempo musically around the anchor BPM, and applies a reversible subtle pitch bend (`±26¢`).
+- **Wheel** — directly sweeps master Tone (`Shift + Wheel` adjusts BPM).
+- **Release after a carve → drop** — smoothly releases `CursorVoice`, locks in a new root (from drag angle) and mode (from travel/spin), cleanly returns the temporary bend to the anchor detune, reseeds all voices, and cascades a scale-locked resolution chord with a bass anchor.
+- **Launch Control XL 3 (`xl3.mjs`)** — optional Web MIDI control in the `H` help panel (volatile DAW Control with automatic LED rings, Shift 10× fine encoders, and app-owned fader soft-pickup, plus a Mode 16 channel-16 fallback) mapping all 8 faders, 16 encoders, mode/mute/action buttons, and Play transport to `src/control.rs` (`PerfMacros` and engine setters).
 - **Multitouch** (up to 5 pointers, tracked in `MultiTouchState`): continuous performance surface. Engaging 2+ fingers blooms the harmonic pad and shimmer with a scale-locked chord; every active finger is drawn into the shader; centroid X/Y steers stereo pan and filter brightness while emitting soft ribbon chimes; spread nudges tempo gently; rotation adds a reversible chorus/pitch bend (`±35¢`); and lifting all fingers returns cleanly to the resting bed.
 - **Keyboard confirmation** — changing root (`A..G`), mode (`1..7`), tuning (`8/9/0`), or preset (`P`/`T`) smoothly shifts the sub/pad foundation and sounds a restrained scale-locked cue.
 

@@ -13,6 +13,7 @@ const files = [
   ["pkg/env.js", "pkg/env.js"],
   ["pkg/sentry-config.js", "pkg/sentry-config.js"],
   ["sentry.js", "sentry.js"],
+  ["xl3.mjs", "xl3.mjs"],
   ["index.html", "index.html"],
   ["control.html", "control.html"],
   ["control.html", "control/index.html"],

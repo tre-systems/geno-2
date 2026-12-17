@@ -43,9 +43,21 @@ Rust + WebAssembly + WebGPU (`wgpu`) + WebAudio, built with `wasm-pack` and serv
 - `M`: mute/unmute master
 - `Enter` / `Esc`: fullscreen
 - `H`: toggle help panel
+- `Hover`: tilt master filter brightness (Y) and stereo field pan (X)
 - `Click / Tap`: instant scale-locked pluck on press + strummed flare chord and shockwave on release
-- `Hold + Drag`: carve the field with scale-locked ribbon plucks, live vertical brightness/shimmer lift, musical tempo breath, and subtle reversible bend
+- `Hold + Drag`: play a live bowed/resonant cursor voice glued to the pointer (X sweeps 2 octaves in scale with crisp ribbon articulation at every scale step, Y sweeps resonant filter + shimmer, fast motion adds vibrato & delay throws, while the autonomous sequence gently ducks so your playing leads)
+- `Wheel`: sweep master Tone directly (`Shift + Wheel` adjusts BPM)
 - `Release`: drop carve into new root/mode with a cascading scale-locked resolution chord
+
+### Launch Control XL 3 (Web MIDI)
+
+Press `H` and click **Connect XL3** in Chrome or Edge (USB, no SysEx required — uses volatile DAW Control with automatic LED ring & button lighting, plus a Mode 16 channel-16 fallback):
+
+- **Faders 1–8 (soft pickup):** Bass · Mid · Bell · Pad · Sub · Delay · Reverb · Master
+- **Row 1 encoders (amber, Shift = 10× fine):** Tone · Resonance · Density · Tempo · Detune · Drive · Shimmer · Air
+- **Row 2 encoders (blue):** Delay Feedback · Root · Mode/Tuning · Field X · Field Y · Bass/Mid/Bell Pan
+- **Row 1 buttons:** Mute Bass/Mid/Bell · Flare · Reseed · Random Key · Reset Detune · `Shift` + Reset Macros
+- **Row 2 buttons:** Modes 1–7 (Ionian → Locrian) · Master Mute · **Play** (Start / Pause / Resume)
 
 ### Touch (iPad / mobile)
 

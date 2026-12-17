@@ -349,7 +349,8 @@
         letter-spacing: 0;
       }
       #control-connect,
-      #control-open {
+      #control-open,
+      #xl3-connect {
         appearance: none;
         border: 1px solid rgba(144, 213, 219, 0.42);
         background:
@@ -363,6 +364,40 @@
         padding: 8px 10px;
         border-radius: 4px;
         cursor: pointer;
+      }
+      #xl3-hardware {
+        display: grid;
+        gap: 6px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(238, 190, 145, 0.18);
+      }
+      #xl3-hardware .xl3-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      #xl3-status {
+        margin: 0;
+        color: #c9baa2;
+        font:
+          12px/1.4 "IBM Plex Mono",
+          "SF Mono",
+          Menlo,
+          Consolas,
+          monospace;
+      }
+      #xl3-map {
+        margin: 0;
+        color: #b7a892;
+        font:
+          11px/1.45 "IBM Plex Mono",
+          "SF Mono",
+          Menlo,
+          Consolas,
+          monospace;
       }
       #audio-error,
       #no-webgpu {
@@ -517,16 +552,24 @@
                   <span class="help-desc">Pause or resume playback</span>
                 </li>
                 <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Hover</span></span>
+                  <span class="help-desc">Tilt master filter (Y) and stereo field (X)</span>
+                </li>
+                <li class="help-row">
                   <span class="help-bindings"><span class="kbd">Click</span></span>
-                  <span class="help-desc">Fire a flare chord stack and bright shockwave</span>
+                  <span class="help-desc">Instant scale-locked pluck + strummed flare chord</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings"><span class="kbd">Hold + Drag</span></span>
-                  <span class="help-desc">Carve the field: violent warp, reseeding, and dense ripples</span>
+                  <span class="help-desc">Play live cursor voice &amp; ribbon (X pitch, Y resonant filter)</span>
+                </li>
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Wheel</span></span>
+                  <span class="help-desc">Sweep Tone (hold Shift for BPM)</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings"><span class="kbd">Release</span></span>
-                  <span class="help-desc">Drop carve to lock new root/mode and trigger impact accents</span>
+                  <span class="help-desc">Drop carve to lock new root/mode and cascade chord</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings">
@@ -614,6 +657,19 @@
                 </li>
               </ul>
             </div>
+          </div>
+          <div id="xl3-hardware">
+            <div class="xl3-row">
+              <h3>Launch Control XL 3</h3>
+              <button id="xl3-connect" type="button">Connect XL3</button>
+            </div>
+            <p id="xl3-status">Not connected (Chrome/Edge Web MIDI · DAW Control or Mode 16).</p>
+            <p id="xl3-map">
+              Faders: Bass · Mid · Bell · Pad · Sub · Delay · Reverb · Master &nbsp;|&nbsp;
+              Row 1: Tone · Res · Density · BPM · Detune · Drive · Shimmer · Air &nbsp;|&nbsp;
+              Row 2: FB · Root · Mode · Field X/Y · Voice Pans &nbsp;|&nbsp;
+              Buttons: Mutes · Flare · Reseed · Rand · Modes 1–7 · Play
+            </p>
           </div>
           <div class="help-footer">
             <a href="https://ko-fi.com/N4N31DPNUS" target="_blank" rel="noopener noreferrer"
@@ -709,6 +765,7 @@
           setupLocalControl(m);
           setupSurface(m);
           setupProfileHud(m, params);
+          setupXL3(m, v);
           if (mode === "broadcast") {
             console.warn("[index] broadcast mode is no longer part of the performance flow; use / plus /control");
           }
@@ -974,6 +1031,145 @@
 
         refresh();
         setInterval(refresh, 250);
+      }
+
+      // Novation Launch Control XL 3 Web MIDI integration (DAW Control + Mode 16 fallback).
+      // Loaded from versioned ./xl3.mjs; zero impact on browsers without Web MIDI.
+      function setupXL3(m, version) {
+        const btn = document.getElementById("xl3-connect");
+        const statusEl = document.getElementById("xl3-status");
+        if (!btn || !statusEl) return;
+
+        let access = null;
+        let driver = null;
+        let bindings = null;
+        let syncTimer = null;
+        let hintTimer = null;
+        let xl3Mod = null;
+
+        const showHudHint = (text) => {
+          const hint = document.getElementById("hint-overlay");
+          if (!hint) return;
+          hint.textContent = text;
+          hint.style.display = "block";
+          if (hintTimer) clearTimeout(hintTimer);
+          hintTimer = setTimeout(() => {
+            hint.style.display = "none";
+          }, 1800);
+        };
+
+        const setUi = (connected, message) => {
+          btn.textContent = connected ? "Disconnect XL3" : "Connect XL3";
+          statusEl.textContent = message;
+        };
+
+        const disconnect = (message = "XL3 disconnected.") => {
+          if (syncTimer) {
+            clearInterval(syncTimer);
+            syncTimer = null;
+          }
+          if (driver) driver.disconnect();
+          setUi(false, message);
+        };
+
+        const refreshHardware = () => {
+          if (!driver || !driver.active || !bindings) return;
+          bindings.syncLeds(driver);
+          driver.sync();
+        };
+
+        const connect = async () => {
+          if (!navigator.requestMIDIAccess) {
+            setUi(false, "Web MIDI requires Chrome or Edge over HTTPS or localhost.");
+            return;
+          }
+          if (m.control_start) m.control_start();
+          const startEl = document.getElementById("display-start");
+          if (startEl) startEl.remove();
+
+          try {
+            if (!xl3Mod) {
+              xl3Mod = await import(`./xl3.mjs?v=${version}`);
+            }
+            const nextAccess = await navigator.requestMIDIAccess({ sysex: false });
+            access = nextAccess;
+            const pairs = xl3Mod.xl3Pairs(access);
+            const mainInputs = xl3Mod.xl3MainInputs(access);
+
+            if (!pairs.length && !mainInputs.length) {
+              setUi(false, "No Launch Control XL 3 detected. Connect via USB and retry.");
+              return;
+            }
+
+            bindings = xl3Mod.createGenoXL3Bindings(m, {
+              onHint: (msg) => showHudHint(`XL3 · ${msg}`),
+            });
+            driver = new xl3Mod.XL3({
+              read: bindings.read,
+              change(slot, value) {
+                bindings.change(slot, value);
+                refreshHardware();
+              },
+              action(cc, shift) {
+                bindings.action(cc, shift);
+                refreshHardware();
+              },
+              feedback(ev) {
+                if (ev.picked === false && ev.label) {
+                  showHudHint(`XL3 ${ev.label}: move fader ${ev.direction} to pick up`);
+                } else if (ev.mode !== undefined) {
+                  setUi(
+                    true,
+                    ev.active
+                      ? "XL3 DAW Control active."
+                      : "Switch XL3 back to DAW Control mode.",
+                  );
+                }
+              },
+            });
+
+            if (pairs.length >= 1) {
+              const ok = await driver.connect(pairs[0]);
+              if (!ok) {
+                setUi(false, "Failed to open XL3 DAW ports.");
+                return;
+              }
+              refreshHardware();
+              setUi(true, `Connected: ${pairs[0].input.name} (DAW Control)`);
+              showHudHint("XL3 DAW Control connected");
+            } else {
+              const ok = await driver.connectMode16(mainInputs[0]);
+              if (!ok) {
+                setUi(false, "Failed to open XL3 Mode 16 port.");
+                return;
+              }
+              setUi(true, `Connected: ${mainInputs[0].name} (Mode 16)`);
+              showHudHint("XL3 Mode 16 connected");
+            }
+
+            access.onstatechange = () => {
+              if (!driver || !driver.active) return;
+              if (driver.input && driver.input.state !== "connected") {
+                disconnect("XL3 USB disconnected.");
+              }
+            };
+            syncTimer = setInterval(refreshHardware, 400);
+          } catch (err) {
+            const msg =
+              err && err.name === "NotAllowedError"
+                ? "MIDI permission denied by browser."
+                : `MIDI connection failed: ${err && err.message ? err.message : err}`;
+            setUi(false, msg);
+          }
+        };
+
+        btn.addEventListener("click", () => {
+          if (driver && driver.active) disconnect();
+          else connect();
+        });
+        window.addEventListener("pagehide", () => {
+          if (driver && driver.active) driver.disconnect();
+        });
       }
     </script>
     <!-- Cloudflare Web Analytics: anonymous visit counts, production origin only. -->

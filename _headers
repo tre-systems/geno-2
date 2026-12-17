@@ -34,3 +34,6 @@
 
 /pkg/app_web_bg.wasm
   Cache-Control: public, max-age=31536000, immutable
+
+/xl3.mjs
+  Cache-Control: public, max-age=31536000, immutable

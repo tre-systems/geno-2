@@ -1,4 +1,5 @@
 use crate::audio;
+use crate::control::PerfMacros;
 use crate::core::{
     Bpm, Cents, MusicEngine, AEOLIAN, DORIAN, IONIAN, LOCRIAN, LYDIAN, MIXOLYDIAN, PHRYGIAN,
 };
@@ -14,7 +15,7 @@ use web_sys as web;
 
 const DRAG_START_THRESHOLD_PX: f32 = 8.0;
 const RIPPLE_INTERVAL_PX: f32 = 88.0;
-const RIBBON_INTERVAL_PX: f32 = 68.0;
+const RIBBON_STEPS: f32 = 14.0;
 const RESEED_INTERVAL_SEC: f64 = 0.28;
 const ROOT_TABLE: [i32; 15] = [48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72];
 
@@ -55,6 +56,7 @@ pub struct InputWiring {
     pub reverb_sends: Rc<Vec<web::GainNode>>,
     pub audio_ctx: web::AudioContext,
     pub queued_ripple_uv: Rc<RefCell<Option<input::RippleEvent>>>,
+    pub macros: Rc<RefCell<PerfMacros>>,
 }
 
 pub fn wire_input_handlers(w: InputWiring) {
@@ -62,6 +64,7 @@ pub fn wire_input_handlers(w: InputWiring) {
     wire_pointerdown(&w);
     wire_pointerup(&w);
     wire_pointercancel(&w);
+    wire_wheel(&w);
 }
 
 impl InputWiring {
@@ -145,11 +148,16 @@ fn wire_pointermove(w: &InputWiring) {
             TouchGestureKind::None => { /* fall through to single-pointer path */ }
         }
 
-        // ── Single-pointer path (existing behavior) ──
+        // ── Single-pointer path (hover steers filter/pan; drag plays ribbon + sculpts) ──
         {
             let mut ms = w.mouse_state.borrow_mut();
+            let dx = pos.x - ms.x;
+            let dy = pos.y - ms.y;
+            let step_speed = ((dx * dx + dy * dy).sqrt() / 28.0).clamp(0.0, 1.0);
             ms.x = pos.x;
             ms.y = pos.y;
+            ms.hover_active = true;
+            ms.speed = (ms.speed * 0.65 + step_speed * 0.35).clamp(0.0, 1.0);
         }
 
         let (
@@ -246,6 +254,7 @@ fn wire_pointermove(w: &InputWiring) {
             }
         };
 
+        let ribbon_step = (uvx * RIBBON_STEPS).round() as i32;
         let (ribbon_due, anchor_bpm, anchor_detune) = {
             let mut ds = w.drag_state.borrow_mut();
             if ds.active && ds.travel_px - ds.last_ripple_travel >= RIPPLE_INTERVAL_PX {
@@ -253,9 +262,8 @@ fn wire_pointermove(w: &InputWiring) {
                 let amp = (1.05 + 1.35 * motion + 0.65 * travel_n).clamp(0.6, 2.4);
                 w.queue_ripple([uvx, uvy], amp);
             }
-            let ribbon = if ds.active && ds.travel_px - ds.last_ribbon_travel >= RIBBON_INTERVAL_PX
-            {
-                ds.last_ribbon_travel = ds.travel_px;
+            let ribbon = if ds.active && ribbon_step != ds.last_ribbon_step {
+                ds.last_ribbon_step = ribbon_step;
                 true
             } else {
                 false
@@ -503,6 +511,8 @@ fn wire_pointerdown(w: &InputWiring) {
                 let eng = w.engine.borrow();
                 (eng.params.bpm.get(), eng.params.detune_cents.get())
             };
+            let [uvx, uvy] = input::pointer_canvas_uv(&ev, &w.canvas);
+            let initial_step = (uvx * RIBBON_STEPS).round() as i32;
             {
                 let mut ds = w.drag_state.borrow_mut();
                 ds.pending = true;
@@ -515,7 +525,7 @@ fn wire_pointerdown(w: &InputWiring) {
                 ds.spin_accum = 0.0;
                 ds.peak_motion = 0.0;
                 ds.last_ripple_travel = 0.0;
-                ds.last_ribbon_travel = 0.0;
+                ds.last_ribbon_step = initial_step;
                 ds.last_reseed_time = now;
                 ds.anchor_bpm = cur_bpm;
                 ds.anchor_detune = cur_detune;
@@ -524,13 +534,13 @@ fn wire_pointerdown(w: &InputWiring) {
             {
                 let mut ms = w.mouse_state.borrow_mut();
                 ms.down = true;
+                ms.hover_active = true;
                 ms.x = pos.x;
                 ms.y = pos.y;
-                ms.gesture_energy = ms.gesture_energy.max(0.24);
-                ms.gesture_flash = ms.gesture_flash.max(0.16);
+                ms.gesture_energy = ms.gesture_energy.max(0.32);
+                ms.gesture_flash = ms.gesture_flash.max(0.22);
             }
 
-            let [uvx, uvy] = input::pointer_canvas_uv(&ev, &w.canvas);
             {
                 let eng = w.engine.borrow();
                 audio::emit_touch_pluck(&w.audio_ctx, &eng, w.voice_buses(), uvx, uvy);
@@ -886,6 +896,63 @@ fn wire_pointercancel(w: &InputWiring) {
         _ = wnd.add_event_listener_with_callback("pointercancel", closure.as_ref().unchecked_ref());
     }
 
+    closure.forget();
+}
+
+// ─────────────────────────── wheel ───────────────────────────
+
+/// Mouse wheel sculpts master Tone (filter brightness) directly on the canvas,
+/// or adjusts BPM when Shift is held.
+fn wire_wheel(w: &InputWiring) {
+    let w = w.clone();
+    let canvas_for_listener = w.canvas.clone();
+
+    let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web::WheelEvent| {
+        let dy = ev.delta_y() as f32;
+        if dy.abs() < 0.5 {
+            return;
+        }
+        let dir = if dy < 0.0 { 1.0 } else { -1.0 };
+        if ev.shift_key() {
+            let (bpm, detune, mode_name) = {
+                let mut eng = w.engine.borrow_mut();
+                let next = Bpm::new((eng.params.bpm.get() + dir * 2.0).clamp(44.0, 200.0));
+                eng.set_bpm(next);
+                (
+                    eng.params.bpm.get(),
+                    eng.params.detune_cents.get(),
+                    crate::core::scale_name(eng.params.scale),
+                )
+            };
+            if let Some(win) = web::window() {
+                if let Some(doc) = win.document() {
+                    overlay::update_hint(&doc, detune, bpm, mode_name);
+                    overlay::show_hint(&doc);
+                }
+            }
+        } else {
+            let next_tone = {
+                let mut m = w.macros.borrow_mut();
+                m.tone = (m.tone + dir * 0.04).clamp(0.0, 1.0);
+                m.tone
+            };
+            let (bpm, detune) = {
+                let eng = w.engine.borrow();
+                (eng.params.bpm.get(), eng.params.detune_cents.get())
+            };
+            if let Some(win) = web::window() {
+                if let Some(doc) = win.document() {
+                    let label = format!("Tone {}%", (next_tone * 100.0).round() as i32);
+                    overlay::update_hint(&doc, detune, bpm, &label);
+                    overlay::show_hint(&doc);
+                }
+            }
+        }
+        ev.prevent_default();
+    }) as Box<dyn FnMut(_)>);
+
+    _ = canvas_for_listener
+        .add_event_listener_with_callback("wheel", closure.as_ref().unchecked_ref());
     closure.forget();
 }
 

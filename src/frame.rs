@@ -1,6 +1,6 @@
 use crate::audio;
 use crate::constants::*;
-use crate::control::RenderSnapshot;
+use crate::control::{PerfMacros, RenderSnapshot};
 use crate::core::{MusicEngine, NoteEvent, Waveform};
 use crate::input;
 use crate::render;
@@ -39,6 +39,8 @@ pub struct FrameContext<'a> {
     pub sat_wet: web::GainNode,
     pub sat_dry: web::GainNode,
     pub bed: audio::LatticeBed,
+    pub cursor: audio::CursorVoice,
+    pub macros: Rc<RefCell<PerfMacros>>,
 
     pub analyser: Option<web::AnalyserNode>,
     pub analyser_buf: Rc<RefCell<Vec<f32>>>,
@@ -85,17 +87,29 @@ impl<'a> FrameContext<'a> {
 
         let audio_time = self.audio_ctx.current_time();
         let is_paused = *self.paused.borrow();
+        let macros = *self.macros.borrow();
 
-        // Swirl input and energy (computed before scheduling so live touch
-        // brightness immediately opens the per-note filter envelopes).
-        let (uv, mouse_down, gesture_energy, gesture_flash, gesture_spin) = {
+        // Swirl input and energy (computed before scheduling so live hover /
+        // press height and hardware Tone immediately open note filter envelopes).
+        let (
+            uv,
+            mouse_down,
+            hover_active,
+            cursor_speed,
+            gesture_energy,
+            gesture_flash,
+            gesture_spin,
+        ) = {
             let mut ms = self.mouse.borrow_mut();
             ms.gesture_energy *= (-dt_sec * 1.55).exp();
             ms.gesture_flash = (ms.gesture_flash - dt_sec * 0.95).max(0.0);
             ms.gesture_spin *= (-dt_sec * 2.20).exp();
+            ms.speed *= (-dt_sec * 6.5).exp();
             (
                 input::mouse_uv(&self.canvas, &ms),
                 ms.down,
+                ms.hover_active,
+                ms.speed,
                 ms.gesture_energy,
                 ms.gesture_flash,
                 ms.gesture_spin.abs(),
@@ -107,11 +121,15 @@ impl<'a> FrameContext<'a> {
         } else {
             0.0_f32
         };
-        let note_brightness = (0.34
-            + 0.34 * (1.0 - uv[1]) * touch_presence
-            + 0.30 * self.swirl_energy
-            + 0.22 * gesture_flash)
-            .clamp(0.0, 1.0);
+        // Hover gently tilts tone by cursor height; holding down takes strong direct control.
+        let hover_tilt = if hover_active {
+            ((1.0 - uv[1]) - 0.5) * if mouse_down { 0.85 } else { 0.45 }
+        } else {
+            0.0
+        };
+        let note_brightness =
+            (macros.tone + hover_tilt + 0.24 * self.swirl_energy + 0.18 * gesture_flash)
+                .clamp(0.0, 1.0);
 
         // Schedule notes ahead on the audio clock (sample-accurate timing,
         // decoupled from rAF jitter), then surface the notes that have just
@@ -145,18 +163,24 @@ impl<'a> FrameContext<'a> {
 
         self.update_swirl(uv, dt_sec, mouse_down, gesture_energy, gesture_spin);
 
-        // Global FX, tempo-synced ping-pong delay, and living foundation bed modulation
+        // Global FX, tempo-synced ping-pong delay, living bed, and direct cursor voice
         self.apply_global_fx_swirl(
+            macros,
             gesture_flash,
             gesture_energy,
             touch_presence,
             touch_fingers,
+            mouse_down,
+            hover_active,
+            cursor_speed,
             is_paused,
             uv,
             audio_time,
         );
 
-        // Per-voice audio positioning and sends
+        // Per-voice audio positioning, sends, XL3 fader levels/mutes, and
+        // subtle duck-to-spotlight while the player holds the cursor voice.
+        let spotlight_duck = if mouse_down && !is_paused { 0.62 } else { 1.0 };
         let voice_positions_snapshot: Vec<Vec3> = {
             let eng = self.engine.borrow();
             eng.voices.iter().map(|v| v.position).collect()
@@ -179,11 +203,23 @@ impl<'a> FrameContext<'a> {
                 + R_SEND_SPAN * (dist / DIST_NORM_DIVISOR).clamp(0.0, 1.0))
             .clamp(0.0, R_SEND_CLAMP_MAX);
             let boost = 1.0 + SEND_BOOST_COEFF * self.swirl_energy;
-            d_amt = (d_amt * boost).clamp(0.0, D_SEND_CLAMP_MAX);
-            r_amt = (r_amt * boost).clamp(0.0, R_SEND_CLAMP_MAX);
+            let voice_fader = if i < 3 {
+                if macros.voice_mutes[i] {
+                    0.0
+                } else {
+                    (macros.voice_levels[i] / 0.80).clamp(0.0, 1.35)
+                }
+            } else {
+                1.0
+            };
+            d_amt = (d_amt * boost * voice_fader).clamp(0.0, D_SEND_CLAMP_MAX);
+            r_amt = (r_amt * boost * voice_fader).clamp(0.0, R_SEND_CLAMP_MAX);
             ramp(&self.delay_sends[i].gain(), d_amt, audio_time);
             ramp(&self.reverb_sends[i].gain(), r_amt, audio_time);
-            let lvl = LEVEL_BASE + LEVEL_SPAN * (1.0 - (dist / DIST_NORM_DIVISOR).clamp(0.0, 1.0));
+            let lvl = (LEVEL_BASE
+                + LEVEL_SPAN * (1.0 - (dist / DIST_NORM_DIVISOR).clamp(0.0, 1.0)))
+                * voice_fader
+                * spotlight_duck;
             ramp(&self.voice_gains[i].gain(), lvl, audio_time);
         }
 
@@ -440,18 +476,23 @@ impl<'a> FrameContext<'a> {
     #[allow(clippy::too_many_arguments)]
     fn apply_global_fx_swirl(
         &self,
+        macros: PerfMacros,
         gesture_flash: f32,
         gesture_energy: f32,
         touch_presence: f32,
         touch_fingers: usize,
+        mouse_down: bool,
+        hover_active: bool,
+        cursor_speed: f32,
         is_paused: bool,
         uv: [f32; 2],
         now: f64,
     ) {
-        let (bpm, sub_freq, pad_freqs) = {
+        let (bpm, sub_freq, pad_freqs, cursor_freq) = {
             let eng = self.engine.borrow();
             let (sub, pad) = eng.pad_chord_frequencies();
-            (eng.params.bpm.get(), sub, pad)
+            let c_freq = eng.quantize_note(uv[0], -1, 2.0);
+            (eng.params.bpm.get(), sub, pad, c_freq)
         };
 
         // Tempo-synced stereo ping-pong delay times (gentle smoothing prevents clicks)
@@ -461,45 +502,65 @@ impl<'a> FrameContext<'a> {
 
         let lift = (1.0 - uv[1]).clamp(0.0, 1.0);
         let finger_bloom = ((touch_fingers.saturating_sub(1)) as f32 / 3.0).clamp(0.0, 1.0);
-        let express = (0.48 * self.swirl_energy
-            + 0.34 * gesture_energy.clamp(0.0, 1.0)
-            + 0.32 * lift * touch_presence
+        let hover_expr = if hover_active {
+            lift * if mouse_down { 0.55 } else { 0.28 }
+        } else {
+            0.0
+        };
+        let express = (0.36 * self.swirl_energy
+            + 0.28 * gesture_energy.clamp(0.0, 1.0)
+            + hover_expr
             + 0.28 * finger_bloom)
             .clamp(0.0, 1.0);
 
-        // Space sends & tape warmth
+        // Space sends & tape warmth — anchored by hardware macros + lifted by gestures
+        let reverb_base = macros.reverb * 0.72;
         ramp(
             &self.reverb_wet.gain(),
-            (FX_REVERB_BASE + FX_REVERB_SPAN * express + 0.08 * gesture_flash).clamp(0.0, 0.85),
+            (reverb_base + 0.24 * express + 0.08 * gesture_flash).clamp(0.0, 0.88),
             now,
         );
         let echo = ((uv[0] - uv[1]).abs() * 0.85 + (uv[0] * uv[1]).sqrt() * 0.15).clamp(0.0, 1.0);
-        let delay_wet_val = (FX_DELAY_WET_BASE
-            + FX_DELAY_WET_SWIRL * self.swirl_energy
-            + FX_DELAY_WET_ECHO * echo
+        let delay_wet_val = (macros.delay * 0.62
+            + 0.18 * self.swirl_energy
+            + 0.14 * cursor_speed * touch_presence
             + 0.08 * gesture_flash)
-            .clamp(0.0, 0.78);
-        let delay_fb_val = (FX_DELAY_FB_BASE
-            + FX_DELAY_FB_SWIRL * self.swirl_energy
-            + FX_DELAY_FB_ECHO * echo
-            + 0.05 * gesture_flash)
-            .clamp(0.0, 0.72);
+            .clamp(0.0, 0.82);
+        let delay_fb_val = (0.06
+            + macros.delay_fb * 0.68
+            + 0.10 * self.swirl_energy
+            + 0.06 * echo * touch_presence)
+            .clamp(0.04, 0.78);
         ramp(&self.delay_wet.gain(), delay_wet_val, now);
         ramp(&self.delay_fb_lr.gain(), delay_fb_val, now);
         ramp(&self.delay_fb_rl.gain(), delay_fb_val * 0.94, now);
 
-        let fizz = (0.55 * self.swirl_energy + 0.25 * lift * touch_presence + 0.16 * gesture_flash)
+        let fizz = (macros.drive * 0.75
+            + 0.28 * self.swirl_energy
+            + 0.16 * lift * touch_presence
+            + 0.12 * gesture_flash)
             .clamp(0.0, 1.0);
         let drive = (FX_SAT_DRIVE_MIN + (FX_SAT_DRIVE_MAX - FX_SAT_DRIVE_MIN) * fizz)
             .clamp(FX_SAT_DRIVE_MIN, FX_SAT_DRIVE_MAX);
         ramp(&self.sat_pre.gain(), drive, now);
-        let wet = (FX_SAT_WET_BASE + FX_SAT_WET_SPAN * fizz).clamp(0.0, 0.65);
+        let wet = (0.05 + macros.drive * 0.42 + 0.18 * express).clamp(0.0, 0.70);
         ramp(&self.sat_wet.gain(), wet, now);
         ramp(&self.sat_dry.gain(), 1.0 - wet, now);
 
-        // Dynamic master brightness
-        let master_lp_hz = (MASTER_LP_BASE_HZ + MASTER_LP_SPAN_HZ * express).clamp(1800.0, 6800.0);
-        ramp_tau(&self.master_lp.frequency(), master_lp_hz, now, 0.14);
+        // Dynamic master filter — direct macro sweep + unmistakable vertical mouse tilt
+        let tone_tilt = if hover_active {
+            (lift - 0.5) * if mouse_down { 0.42 } else { 0.24 }
+        } else {
+            0.0
+        };
+        let tone_eff = (macros.tone + tone_tilt + 0.14 * self.swirl_energy).clamp(0.0, 1.0);
+        let master_lp_hz = 650.0 * (11.0_f32).powf(tone_eff); // 650 Hz .. 7150 Hz log sweep
+        ramp_tau(
+            &self.master_lp.frequency(),
+            master_lp_hz.clamp(650.0, 7200.0),
+            now,
+            0.09,
+        );
 
         // Living foundation bed: smoothly track key/mode/detune and bloom under touch
         ramp_tau(&self.bed.sub_osc.frequency(), sub_freq.hz(), now, 0.28);
@@ -510,20 +571,59 @@ impl<'a> FrameContext<'a> {
         let active_mul = if is_paused { 0.0 } else { 1.0 };
         ramp_tau(
             &self.bed.sub_gain.gain(),
-            BED_SUB_GAIN_ACTIVE * active_mul,
+            (macros.sub * 0.15) * active_mul,
             now,
-            0.22,
+            0.20,
         );
-        let pad_gain = (BED_PAD_GAIN_BASE + BED_PAD_GAIN_TOUCH_SPAN * express) * active_mul;
-        ramp_tau(&self.bed.pad_gain.gain(), pad_gain, now, 0.22);
-        let pad_lp_hz = (BED_PAD_LP_BASE_HZ + BED_PAD_LP_SPAN_HZ * express).clamp(180.0, 1900.0);
-        ramp_tau(&self.bed.pad_lp.frequency(), pad_lp_hz, now, 0.16);
-        let shimmer = (BED_SHIMMER_BASE + BED_SHIMMER_SPAN * express) * active_mul;
-        ramp_tau(&self.bed.shimmer_gain.gain(), shimmer, now, 0.24);
-        let air = (BED_AIR_BASE + BED_AIR_SPAN * self.swirl_energy) * active_mul;
-        ramp_tau(&self.bed.air_gain.gain(), air, now, 0.28);
-        let pan = ((self.swirl_pos[0] - 0.5) * 1.1).clamp(-0.65, 0.65);
-        ramp_tau(&self.bed.field_pan.pan(), pan, now, 0.22);
+        let pad_gain = (macros.pad * 0.14 + BED_PAD_GAIN_TOUCH_SPAN * express) * active_mul;
+        ramp_tau(
+            &self.bed.pad_gain.gain(),
+            pad_gain.clamp(0.0, 0.24),
+            now,
+            0.18,
+        );
+        let pad_lp_hz = (180.0 + 1850.0 * tone_eff + 480.0 * express).clamp(160.0, 2600.0);
+        ramp_tau(&self.bed.pad_lp.frequency(), pad_lp_hz, now, 0.12);
+        let pad_q = (0.75 + macros.resonance * 4.8).clamp(0.7, 6.0);
+        ramp_tau(&self.bed.pad_lp.q(), pad_q, now, 0.12);
+        let shimmer = (macros.shimmer * 0.24 + BED_SHIMMER_SPAN * express) * active_mul;
+        ramp_tau(
+            &self.bed.shimmer_gain.gain(),
+            shimmer.clamp(0.0, 0.42),
+            now,
+            0.20,
+        );
+        let air = (macros.air * 0.055 + BED_AIR_SPAN * self.swirl_energy) * active_mul;
+        ramp_tau(&self.bed.air_gain.gain(), air.clamp(0.0, 0.09), now, 0.24);
+        let pan_src = if hover_active {
+            uv[0]
+        } else {
+            self.swirl_pos[0]
+        };
+        let pan = ((pan_src - 0.5) * 1.4).clamp(-0.78, 0.78);
+        ramp_tau(&self.bed.field_pan.pan(), pan, now, 0.14);
+
+        // Direct Expressive Cursor Voice: immediately alive and dominant while held!
+        let cursor_hz = cursor_freq.hz().clamp(55.0, 2600.0);
+        ramp_tau(&self.cursor.main_osc.frequency(), cursor_hz, now, 0.028);
+        ramp_tau(&self.cursor.body_osc.frequency(), cursor_hz, now, 0.028);
+        let cursor_cut = (240.0
+            * (22.0_f32).powf((lift * 0.78 + macros.tone * 0.22).clamp(0.0, 1.0)))
+        .clamp(220.0, 5800.0);
+        ramp_tau(&self.cursor.filter.frequency(), cursor_cut, now, 0.035);
+        let cursor_q = (1.8 + macros.resonance * 4.2 + lift * 1.2).clamp(1.2, 6.8);
+        ramp_tau(&self.cursor.filter.q(), cursor_q, now, 0.05);
+        let cursor_pan = ((uv[0] - 0.5) * 1.65).clamp(-0.85, 0.85);
+        ramp_tau(&self.cursor.pan.pan(), cursor_pan, now, 0.03);
+        let cursor_vib = (3.0 + cursor_speed * 15.0 + gesture_energy * 4.0).clamp(2.0, 22.0);
+        ramp_tau(&self.cursor.vib_gain.gain(), cursor_vib, now, 0.05);
+        let cursor_level = if mouse_down && !is_paused {
+            (0.24 + 0.12 * lift + 0.06 * cursor_speed).clamp(0.20, 0.40)
+        } else {
+            0.0
+        };
+        let cursor_tau = if mouse_down { 0.022 } else { 0.16 };
+        ramp_tau(&self.cursor.gain.gain(), cursor_level, now, cursor_tau);
     }
 }
 

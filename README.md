@@ -43,16 +43,16 @@ Rust + WebAssembly + WebGPU (`wgpu`) + WebAudio, built with `wasm-pack` and serv
 - `M`: mute/unmute master
 - `Enter` / `Esc`: fullscreen
 - `H`: toggle help panel
-- `Click`: flare chord stack + shockwave
-- `Hold + Drag`: carve/warp field + continuous reseeding
-- `Release`: drop carve into new root/mode with accent burst
+- `Click / Tap`: instant scale-locked pluck on press + strummed flare chord and shockwave on release
+- `Hold + Drag`: carve the field with scale-locked ribbon plucks, live vertical brightness/shimmer lift, musical tempo breath, and subtle reversible bend
+- `Release`: drop carve into new root/mode with a cascading scale-locked resolution chord
 
 ### Touch (iPad / mobile)
 
-- `1-finger tap`: flare chord stack + visible shockwave
-- `1-finger hold + drag`: carve the field, bend tempo/detune, move voices, and drop into a new root/mode on release
-- `2+ fingers touch + drag`: continuous performance surface; every active finger is drawn into the shader, the centroid steers the swirl, spread nudges tempo, rotation bends detune, and finger count/depth open the visual/audio energy
-- `2+ fingers release`: ends the surface cleanly with a soft ripple, without randomizing, pausing, or reseeding
+- `1-finger tap`: instant scale-locked pluck + strummed flare chord and visible shockwave
+- `1-finger hold + drag`: glide across scale-locked ribbon notes, lift filter brightness/shimmer vertically, breathe tempo around your anchor, move voices, and drop into a new root/mode on release
+- `2+ fingers touch + drag`: continuous performance surface; engages a warm harmonic pad + shimmer bloom, draws every active finger into the shader, steers stereo pan and filter brightness with the centroid (emitting soft chimes as you glide), gently nudges tempo with spread, and adds a reversible subtle pitch bend with rotation
+- `2+ fingers release`: returns cleanly to the resting groove and tuning with a soft ripple, without randomizing, pausing, or reseeding
 
 ## Control panel & offline render
 

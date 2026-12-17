@@ -455,21 +455,98 @@ fn default_instrument_stream_matches_baseline_fingerprint() {
         vel_sum += ev.velocity as f64;
         dur_sum += ev.duration_sec as f64;
     }
-    assert_eq!(evs.len(), 257, "default instrument note count shifted");
+    assert_eq!(evs.len(), 265, "default instrument note count shifted");
     assert_eq!(
-        rhythm_hash, 0xd69c_a887_7f90_1e0a,
+        rhythm_hash, 0xa589_bcc3_2936_f814,
         "default instrument rhythm/voice placement shifted (got 0x{rhythm_hash:016x})"
     );
     assert!(
-        (freq_sum - 332_116.707_752).abs() < 0.1,
+        (freq_sum - 119_652.560_387).abs() < 0.1,
         "default instrument frequency sum shifted: {freq_sum}"
     );
     assert!(
-        (vel_sum - 144.143_795).abs() < 1e-3,
+        (vel_sum - 149.066_390).abs() < 1e-3,
         "default instrument velocity sum shifted: {vel_sum}"
     );
     assert!(
-        (dur_sum - 142.317_245).abs() < 1e-3,
+        (dur_sum - 148.079_669).abs() < 1e-3,
         "default instrument duration sum shifted: {dur_sum}"
     );
+}
+
+#[test]
+fn generated_notes_stay_within_scale_intonation() {
+    use app_web::instrument::{default_engine_params, default_voice_configs, DEFAULT_SEED};
+
+    let mut engine = MusicEngine::new(
+        default_voice_configs(),
+        default_engine_params(),
+        DEFAULT_SEED,
+    );
+    let step = engine.step_duration();
+    let mut evs = Vec::new();
+    let mut t = 0.0;
+    for _ in 0..240 {
+        engine.generate_step(t, &mut evs);
+        t += step;
+    }
+    let root = engine.params.root_midi as f32;
+    for ev in &evs {
+        let midi = 69.0 + 12.0 * (ev.frequency_hz.hz() / 440.0).log2();
+        let rel = (midi - root).rem_euclid(12.0);
+        let min_err_semitones = DORIAN
+            .iter()
+            .map(|&deg| {
+                let d = (rel - deg).abs();
+                d.min(12.0 - d)
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            min_err_semitones < 0.025,
+            "note {:.2} Hz (rel {rel:.3} st) drifted {min_err_semitones:.4} st from D Dorian",
+            ev.frequency_hz.hz()
+        );
+    }
+}
+
+#[test]
+fn quantize_note_locks_to_active_scale_and_detune() {
+    let mut engine = make_engine();
+    engine.params.root_midi = 62; // D4
+    engine.params.scale = DORIAN;
+    let f0 = engine.quantize_note(0.0, 0, 2.0);
+    let f1 = engine.quantize_note(1.0, 0, 2.0);
+    assert!((f0.hz() - midi_to_hz(62.0)).abs() < 1e-3);
+    assert!((f1.hz() - midi_to_hz(86.0)).abs() < 1e-2);
+
+    engine.set_detune_cents(Cents::new(50.0));
+    let f0_detuned = engine.quantize_note(0.0, 0, 2.0);
+    assert!((f0_detuned.hz() - midi_to_hz_with_detune(62.0, 50.0)).abs() < 1e-3);
+}
+
+#[test]
+fn scale_voicing_produces_monotonic_in_scale_chords() {
+    let mut engine = make_engine();
+    engine.params.root_midi = 60;
+    engine.params.scale = C_MAJOR_PENTATONIC;
+    let chord = engine.scale_voicing(0.5, -1, 2.0, &[0, 2, 4, 6]);
+    assert_eq!(chord.len(), 4);
+    for pair in chord.windows(2) {
+        assert!(pair[1].hz() > pair[0].hz(), "voicing should ascend");
+    }
+}
+
+#[test]
+fn pad_chord_frequencies_keeps_sub_in_grounded_band() {
+    let mut engine = make_engine();
+    for root in [36, 48, 60, 62, 72, 84] {
+        engine.params.root_midi = root;
+        let (sub, pad) = engine.pad_chord_frequencies();
+        assert!(
+            (36.0..=92.0).contains(&sub.hz()),
+            "sub {:.2} Hz out of grounded band for root {root}",
+            sub.hz()
+        );
+        assert!(pad[0].hz() < pad[1].hz() && pad[1].hz() < pad[2].hz());
+    }
 }

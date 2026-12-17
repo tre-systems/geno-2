@@ -30,7 +30,10 @@ pub struct DragState {
     pub spin_accum: f32,
     pub peak_motion: f32,
     pub last_ripple_travel: f32,
+    pub last_ribbon_travel: f32,
     pub last_reseed_time: f64,
+    pub anchor_bpm: f32,
+    pub anchor_detune: f32,
 }
 
 #[derive(Default, Clone, Copy)]

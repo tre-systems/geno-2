@@ -82,7 +82,7 @@ Most files are an instance of one of a handful of recurring idioms; naming them 
 
 **Deferred input: accumulate, then drain.** DOM pointer/keyboard handlers write into shared `MouseState` / `DragState` / `MultiTouchState`. The frame loop reads that state once per frame, decaying gesture energy/flash/spin exponentially and sending active touch points to the shader as visible performance marks. Edge events (taps, carve ripples, touch-surface ripples) are pushed onto a one-slot `queued_ripple_uv` and drained by the renderer, decoupling bursty event delivery from the synchronous frame.
 
-**Procedural everything (no assets).** The reverb impulse response is generated at runtime (seeded xorshift noise × an exponential decay envelope), the saturation curve is an arctan lookup table, and each voice's timbre is an oscillator plus a slightly detuned chorus oscillator. Nothing but code and shaders ships.
+**Procedural everything (no assets).** The time-darkening stereo hall impulse response is generated at runtime (12 stereo-jittered alternating-sign early reflections plus exponentially damped xorshift noise), the brown-weighted stereo air bed loops a deterministic procedural buffer, the saturation and octave-shimmer curves are 4×-oversampled `tanh` and Chebyshev `T2` (`2x² - 1`) lookup tables, and every note is synthesized live with key-tracked resonant filtering. Nothing but code and shaders ships.
 
 **POD uniforms mirrored Rust ↔ WGSL, guarded at compile time.** `WavesUniforms`, `VoicePacked`, and `PostUniforms` are `#[repr(C)]` + `bytemuck::Pod`, byte-compatible with their WGSL `struct` counterparts, so they `bytes_of` straight into uniform buffers with no serialization. The Rust and WGSL definitions are one contract and change together — a `const _: () = assert!(size_of::<…>() == N)` next to each struct fails the build if a field is added or reordered without updating the matching shader.
 
@@ -130,26 +130,28 @@ Loud note onsets also queue a visual ripple, so the picture pulses with the musi
 
 ![Audio graph](diagrams/audio-graph.png)
 
-`audio.rs` builds the WebAudio graph once (`build_fx_buses`, `wire_voices`) and fires notes through it (`trigger_one_shot`).
+`audio.rs` builds the WebAudio graph once (`build_fx_buses`, `wire_voices`) and fires notes and scale-locked gesture voices through it (`trigger_one_shot`, `emit_touch_pluck`, `emit_ribbon_note`, `emit_flare_chord`, `emit_carve_chord`, `emit_multitouch_bloom`, `emit_key_cue`).
 
-**Per note.** A `NoteEvent` becomes an `OscillatorNode` (the voice's waveform) plus a slightly detuned **chorus** oscillator, both through one envelope `GainNode` (attack → sustain → exponential release, shaped per waveform with a short pitch glide). The envelope feeds three places: the voice gain, the delay send, and the reverb send.
+**Per note.** A `NoteEvent` becomes a detuned oscillator pair plus a harmonic layer (sub-octave sine body on bass; fast-decaying `2×` bell overtone on mid/high voices), routed through a **key-tracked resonant lowpass filter envelope** modulated by velocity and live touch brightness, into a click-free ADSR `GainNode` feeding the voice gain, stereo delay send, and hall reverb send.
 
-**Per voice.** `voice gain → PannerNode (HRTF, inverse-distance) → master`. Each voice also has a delay send and a reverb send. Per frame, the voice's engine-space position drives the panner and scales its sends and level by distance, so the carve gesture's moving voices sweep through space.
+**Living foundation bed (`LatticeBed`).** Underneath the polymetric pulses sits a continuous harmonic foundation that smoothly tracks the active root, scale, and detune and ducks when paused: a centered mono sub (`36–92 Hz` through a `110 Hz` LP), a 3-voice warm pad choir modulated by incommensurate audio-rate analog drift LFOs (`0.023 / 0.037 / 0.053 Hz`) through a touch-opened LP and `-5.5 dB @ 760 Hz` mid-dip, a wet-only 4×-oversampled Chebyshev `T2` (`2x² - 1`) octave shimmer feeding only the reverb bus, and a dark brown-weighted stereo air bed (`320 Hz` LP). A coherent `0.1 Hz` breathing LFO gently modulates the pad and master lowpass cutoffs.
 
-**Master chain.** Everything sums into `master_gain`, then: a high-pass + low-pass tone shaping, an arctan **WaveShaper** saturation (wet/dry blended), a **DynamicsCompressor** with makeup gain, and out to `destination`. The reverb bus is a procedurally-generated convolution IR; the delay bus is a `DelayNode` with a low-passed feedback loop. Swirl/gesture energy modulates the wet levels and saturation drive each frame (see the frame loop), so motion audibly opens up the space.
+**Per voice.** `voice gain → PannerNode (HRTF, inverse-distance) → master`. Each voice also has a delay send and a reverb send. Per frame, the voice's engine-space position drives the panner and scales its sends and level by distance, so gestures sweep voices through space.
+
+**Space & master chain.** The reverb bus uses a `24 ms` pre-delay into a `5.5 s` procedural concert hall IR with 12 stereo-jittered early reflections and time-varying lowpass damping, followed by a `3600 Hz` post-LP. The delay bus is a **tempo-synced stereo ping-pong dub delay** (dotted-eighth left ↔ eighth right) with a `160 Hz` highpass and lowpass tone filters inside the cross-feedback loop. Everything sums into `master_gain`, then: `34 Hz` subsonic highpass, `-3.2 dB @ 680 Hz` mid-clarity dip, dynamic lowpass, parallel 4×-oversampled `tanh` tape saturation, glue `DynamicsCompressorNode` with makeup gain, and a brickwall safety peak limiter into `destination`.
 
 > An `AnalyserNode` taps the master bus, so the frame loop's ambient energy responds to the overall output level alongside the per-note pulses.
 
 ## Generative Music Engine
 
-`core/music.rs` is the headless heart. `MusicEngine` holds three voices (default: saw bass, triangle mid, sine high), each with its own seeded `StdRng`, and advances an eighth-note grid in `tick`. Per step, for each voice:
+`core/music.rs` is the headless heart. `MusicEngine` holds three voices (default: saw bass, triangle mid, sine bell), each with its own seeded `StdRng`, and advances an eighth-note grid in `tick`. Per step, for each voice:
 
 - a **Euclidean gate** (per-voice polymeter, e.g. 5-in-13, 7-in-11, 4-in-17) blended with a swing term and a position-driven travel term sets the trigger probability;
 - an **accent gate** and the voice's base probability gate whether a note fires;
-- a **motif table** plus rotating **phrase root-shifts** pick the scale degree, with register, contour, octave offset, and a little micro-drift shaping the final MIDI pitch;
+- a **motif table** plus 12-step **modal phrase-degree anchors** pick the scale degree strictly inside the active mode/tuning (with bass anchoring strongly on accented phrase roots), shaped by register, octave offset, and subtle `±1.5¢` analog humanization;
 - per-voice velocity/duration curves shape the envelope.
 
-Pitch is `midi_to_hz` (A4 = 440) with a global **detune in cents** (±200) applied before conversion. Scales are the seven diatonic modes plus a C-major pentatonic preset and three alt-tuning pentatonics — 19- and 31-TET (n-EDO-derived) and a quarter-tone 24-TET (`8`/`9`/`0`). Reseeding a voice (`R`, gesture release, etc.) swaps its RNG for a fresh sequence. The engine is deterministic given a seed, which is what makes it unit-testable.
+`MusicEngine` also exposes host-testable scale quantization (`quantize_note`, `scale_voicing`, `pad_chord_frequencies`) so interactive plucks, ribbons, strummed chords, keyboard cues, and the sustained pad/sub bed stay locked to the active root, scale/microtonal tuning, and detune. Pitch is `midi_to_hz` (A4 = 440) with global **detune in cents** (±200). Scales are the seven diatonic modes plus a C-major pentatonic preset and three alt-tuning pentatonics — 19- and 31-TET (n-EDO-derived) and a quarter-tone 24-TET (`8`/`9`/`0`). Reseeding a voice (`R`, gesture release, etc.) swaps its RNG for a fresh sequence. The engine is deterministic given a seed, which is what makes it unit-testable.
 
 ## Visual Engine
 
@@ -167,10 +169,12 @@ No depth buffer; `Fifo` present (vsync). On resize or adaptive scale change, the
 
 Pointer and keyboard handlers live in `events/`; the full control list is in the [README § Controls](../README.md#controls). The pointer model (`events/pointer.rs`):
 
-- **Tap (no drag) → flare** — a chord stack of one-shot notes plus a ripple at the cursor.
-- **Hold + drag → carve** — continuously rewrites BPM (from travel), detune (from position + rotation), and the voices' lattice positions, periodically reseeding and emitting ripples.
-- **Release after a carve → drop** — locks in a new root (from drag angle) and mode (from travel/spin), reseeds all voices, and fires an accent burst.
-- **Multitouch** (up to 5 pointers, tracked in `MultiTouchState`): continuous performance surface. Every active finger is packed into the waves uniform and rendered as a touch core/link on screen. The centroid steers swirl, spread smoothly nudges BPM, rotation bends detune, and finger count/spread move voice positions without hidden randomize/pause/reseed commands.
+- **Press (`pointerdown`) → touch pluck** — immediate zero-latency scale-quantized pluck tracked by X (pitch) and Y (brightness), plus an immediate ripple.
+- **Tap release → flare** — a scale-locked 4-note strummed voicing (`26 ms` stagger) plus a ripple at the cursor.
+- **Hold + drag → carve** — plays scale-locked ribbon plucks as the pointer glides across the field, breathes tempo musically around the anchor BPM, applies a reversible subtle pitch bend (`±26¢`), opens filter brightness and shimmer with vertical lift, and repositions/reseeds voices.
+- **Release after a carve → drop** — locks in a new root (from drag angle) and mode (from travel/spin), cleanly returns the temporary bend to the anchor detune, reseeds all voices, and cascades a scale-locked resolution chord with a bass anchor.
+- **Multitouch** (up to 5 pointers, tracked in `MultiTouchState`): continuous performance surface. Engaging 2+ fingers blooms the harmonic pad and shimmer with a scale-locked chord; every active finger is drawn into the shader; centroid X/Y steers stereo pan and filter brightness while emitting soft ribbon chimes; spread nudges tempo gently; rotation adds a reversible chorus/pitch bend (`±35¢`); and lifting all fingers returns cleanly to the resting bed.
+- **Keyboard confirmation** — changing root (`A..G`), mode (`1..7`), tuning (`8/9/0`), or preset (`P`/`T`) smoothly shifts the sub/pad foundation and sounds a restrained scale-locked cue.
 
 ## Offline Render
 

@@ -50,10 +50,18 @@ pub async fn render_audio_wav(
     // Match the realtime listener so HRTF panning is consistent.
     base.listener().set_position(0.0, 0.0, 1.5);
 
-    // Build the same FX + per-voice graph as the realtime app.
-    let fx = audio::build_fx_buses(base).map_err(|e| JsValue::from_str(&format!("fx: {e:?}")))?;
     let configs = instrument::default_voice_configs();
     let positions: Vec<Vec3> = configs.iter().map(|c| c.base_position).collect();
+    let waveforms: Vec<Waveform> = configs.iter().map(|c| c.waveform).collect();
+    let mut engine = MusicEngine::new(configs, instrument::default_engine_params(), seed as u64);
+    let (initial_sub, initial_pad) = engine.pad_chord_frequencies();
+
+    // Build the same FX + living foundation bed + per-voice graph as the realtime app.
+    let fx = audio::build_fx_buses(base, initial_sub, initial_pad)
+        .map_err(|e| JsValue::from_str(&format!("fx: {e:?}")))?;
+    let (delay_l_sec, delay_r_sec) = audio::ping_pong_delay_times(engine.params.bpm.get());
+    fx.delay_l.delay_time().set_value(delay_l_sec);
+    fx.delay_r.delay_time().set_value(delay_r_sec);
     let routing = audio::wire_voices(
         base,
         &positions,
@@ -77,8 +85,6 @@ pub async fn render_audio_wav(
     }
 
     // Enumerate every deterministic note for the whole duration up front.
-    let waveforms: Vec<Waveform> = configs.iter().map(|c| c.waveform).collect();
-    let mut engine = MusicEngine::new(configs, instrument::default_engine_params(), seed as u64);
     let step = engine.step_duration();
     let mut events: Vec<NoteEvent> = Vec::new();
     let mut t = 0.0_f64;
@@ -99,6 +105,7 @@ pub async fn render_audio_wav(
                 velocity: ev.velocity,
                 duration_sec: ev.duration_sec as f64,
                 start_time: ev.start_time,
+                brightness: 0.48,
             },
             audio::VoiceBus {
                 voice_gain: &routing.voice_gains[ev.voice_index],

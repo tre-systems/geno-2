@@ -28,12 +28,17 @@ pub struct FrameContext<'a> {
     pub reverb_sends: Rc<Vec<web::GainNode>>,
     pub voice_panners: Vec<web::PannerNode>,
 
+    pub master_lp: web::BiquadFilterNode,
     pub reverb_wet: web::GainNode,
     pub delay_wet: web::GainNode,
-    pub delay_feedback: web::GainNode,
+    pub delay_l: web::DelayNode,
+    pub delay_r: web::DelayNode,
+    pub delay_fb_lr: web::GainNode,
+    pub delay_fb_rl: web::GainNode,
     pub sat_pre: web::GainNode,
     pub sat_wet: web::GainNode,
     pub sat_dry: web::GainNode,
+    pub bed: audio::LatticeBed,
 
     pub analyser: Option<web::AnalyserNode>,
     pub analyser_buf: Rc<RefCell<Vec<f32>>>,
@@ -79,11 +84,40 @@ impl<'a> FrameContext<'a> {
         let dt_sec = dt.as_secs_f32();
 
         let audio_time = self.audio_ctx.current_time();
+        let is_paused = *self.paused.borrow();
+
+        // Swirl input and energy (computed before scheduling so live touch
+        // brightness immediately opens the per-note filter envelopes).
+        let (uv, mouse_down, gesture_energy, gesture_flash, gesture_spin) = {
+            let mut ms = self.mouse.borrow_mut();
+            ms.gesture_energy *= (-dt_sec * 1.55).exp();
+            ms.gesture_flash = (ms.gesture_flash - dt_sec * 0.95).max(0.0);
+            ms.gesture_spin *= (-dt_sec * 2.20).exp();
+            (
+                input::mouse_uv(&self.canvas, &ms),
+                ms.down,
+                ms.gesture_energy,
+                ms.gesture_flash,
+                ms.gesture_spin.abs(),
+            )
+        };
+        let touch_fingers = self.multi_touch.borrow().pointers.len();
+        let touch_presence = if mouse_down || touch_fingers > 0 {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        let note_brightness = (0.34
+            + 0.34 * (1.0 - uv[1]) * touch_presence
+            + 0.30 * self.swirl_energy
+            + 0.22 * gesture_flash)
+            .clamp(0.0, 1.0);
+
         // Schedule notes ahead on the audio clock (sample-accurate timing,
         // decoupled from rAF jitter), then surface the notes that have just
         // sounded so the visuals pulse in sync with what's audible.
-        if !*self.paused.borrow() {
-            self.schedule_ahead(audio_time);
+        if !is_paused {
+            self.schedule_ahead(audio_time, note_brightness);
         }
         let played = self.drain_played_visuals(audio_time);
 
@@ -109,24 +143,18 @@ impl<'a> FrameContext<'a> {
         let pulse_n = pulses_copy.len().clamp(1, 3);
         let pulse_mean = pulses_copy.iter().take(pulse_n).copied().sum::<f32>() / pulse_n as f32;
 
-        // Swirl input and energy (no RefCell borrow active)
-        let (uv, mouse_down, gesture_energy, gesture_flash, gesture_spin) = {
-            let mut ms = self.mouse.borrow_mut();
-            ms.gesture_energy *= (-dt_sec * 1.55).exp();
-            ms.gesture_flash = (ms.gesture_flash - dt_sec * 0.95).max(0.0);
-            ms.gesture_spin *= (-dt_sec * 2.20).exp();
-            (
-                input::mouse_uv(&self.canvas, &ms),
-                ms.down,
-                ms.gesture_energy,
-                ms.gesture_flash,
-                ms.gesture_spin.abs(),
-            )
-        };
         self.update_swirl(uv, dt_sec, mouse_down, gesture_energy, gesture_spin);
 
-        // Global FX modulation
-        self.apply_global_fx_swirl(gesture_flash, uv, audio_time);
+        // Global FX, tempo-synced ping-pong delay, and living foundation bed modulation
+        self.apply_global_fx_swirl(
+            gesture_flash,
+            gesture_energy,
+            touch_presence,
+            touch_fingers,
+            is_paused,
+            uv,
+            audio_time,
+        );
 
         // Per-voice audio positioning and sends
         let voice_positions_snapshot: Vec<Vec3> = {
@@ -313,7 +341,7 @@ impl<'a> FrameContext<'a> {
     /// visual onset. A resync when the cursor falls behind `audio_now` (first
     /// frame, a stall, or resume after pause) plus a per-frame cap bound any
     /// catch-up burst.
-    fn schedule_ahead(&mut self, audio_now: f64) {
+    fn schedule_ahead(&mut self, audio_now: f64, brightness: f32) {
         if self.next_note_time < audio_now {
             self.next_note_time = audio_now + 0.02;
         }
@@ -343,6 +371,7 @@ impl<'a> FrameContext<'a> {
                         velocity: ev.velocity,
                         duration_sec: ev.duration_sec as f64,
                         start_time: ev.start_time,
+                        brightness,
                     },
                     audio::VoiceBus {
                         voice_gain: &self.voice_gains[ev.voice_index],
@@ -408,37 +437,93 @@ impl<'a> FrameContext<'a> {
         self.prev_uv = uv;
     }
 
-    fn apply_global_fx_swirl(&self, gesture_flash: f32, uv: [f32; 2], now: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_global_fx_swirl(
+        &self,
+        gesture_flash: f32,
+        gesture_energy: f32,
+        touch_presence: f32,
+        touch_fingers: usize,
+        is_paused: bool,
+        uv: [f32; 2],
+        now: f64,
+    ) {
+        let (bpm, sub_freq, pad_freqs) = {
+            let eng = self.engine.borrow();
+            let (sub, pad) = eng.pad_chord_frequencies();
+            (eng.params.bpm.get(), sub, pad)
+        };
+
+        // Tempo-synced stereo ping-pong delay times (gentle smoothing prevents clicks)
+        let (delay_l_sec, delay_r_sec) = audio::ping_pong_delay_times(bpm);
+        ramp_tau(&self.delay_l.delay_time(), delay_l_sec, now, 0.18);
+        ramp_tau(&self.delay_r.delay_time(), delay_r_sec, now, 0.18);
+
+        let lift = (1.0 - uv[1]).clamp(0.0, 1.0);
+        let finger_bloom = ((touch_fingers.saturating_sub(1)) as f32 / 3.0).clamp(0.0, 1.0);
+        let express = (0.48 * self.swirl_energy
+            + 0.34 * gesture_energy.clamp(0.0, 1.0)
+            + 0.32 * lift * touch_presence
+            + 0.28 * finger_bloom)
+            .clamp(0.0, 1.0);
+
+        // Space sends & tape warmth
         ramp(
             &self.reverb_wet.gain(),
-            (FX_REVERB_BASE + FX_REVERB_SPAN * self.swirl_energy + 0.10 * gesture_flash)
-                .clamp(0.0, 1.0),
+            (FX_REVERB_BASE + FX_REVERB_SPAN * express + 0.08 * gesture_flash).clamp(0.0, 0.85),
             now,
         );
         let echo = ((uv[0] - uv[1]).abs() * 0.85 + (uv[0] * uv[1]).sqrt() * 0.15).clamp(0.0, 1.0);
         let delay_wet_val = (FX_DELAY_WET_BASE
             + FX_DELAY_WET_SWIRL * self.swirl_energy
             + FX_DELAY_WET_ECHO * echo
-            + 0.12 * gesture_flash)
-            .clamp(0.0, 1.0);
+            + 0.08 * gesture_flash)
+            .clamp(0.0, 0.78);
         let delay_fb_val = (FX_DELAY_FB_BASE
             + FX_DELAY_FB_SWIRL * self.swirl_energy
             + FX_DELAY_FB_ECHO * echo
-            + 0.06 * gesture_flash)
-            .clamp(0.0, 0.95);
+            + 0.05 * gesture_flash)
+            .clamp(0.0, 0.72);
         ramp(&self.delay_wet.gain(), delay_wet_val, now);
-        ramp(&self.delay_feedback.gain(), delay_fb_val, now);
-        let fizz =
-            (0.62 * self.swirl_energy + 0.25 * (uv[0] * (1.0 - uv[1])) + 0.18 * gesture_flash)
-                .clamp(0.0, 1.0);
+        ramp(&self.delay_fb_lr.gain(), delay_fb_val, now);
+        ramp(&self.delay_fb_rl.gain(), delay_fb_val * 0.94, now);
+
+        let fizz = (0.55 * self.swirl_energy + 0.25 * lift * touch_presence + 0.16 * gesture_flash)
+            .clamp(0.0, 1.0);
         let drive = (FX_SAT_DRIVE_MIN + (FX_SAT_DRIVE_MAX - FX_SAT_DRIVE_MIN) * fizz)
             .clamp(FX_SAT_DRIVE_MIN, FX_SAT_DRIVE_MAX);
         ramp(&self.sat_pre.gain(), drive, now);
-        let wet = (FX_SAT_WET_BASE
-            + FX_SAT_WET_SPAN * (0.55 * fizz + 0.35 * self.swirl_energy + 0.22 * gesture_flash))
-            .clamp(0.0, 1.0);
+        let wet = (FX_SAT_WET_BASE + FX_SAT_WET_SPAN * fizz).clamp(0.0, 0.65);
         ramp(&self.sat_wet.gain(), wet, now);
         ramp(&self.sat_dry.gain(), 1.0 - wet, now);
+
+        // Dynamic master brightness
+        let master_lp_hz = (MASTER_LP_BASE_HZ + MASTER_LP_SPAN_HZ * express).clamp(1800.0, 6800.0);
+        ramp_tau(&self.master_lp.frequency(), master_lp_hz, now, 0.14);
+
+        // Living foundation bed: smoothly track key/mode/detune and bloom under touch
+        ramp_tau(&self.bed.sub_osc.frequency(), sub_freq.hz(), now, 0.28);
+        for (osc, &freq) in self.bed.pad_oscs.iter().zip(pad_freqs.iter()) {
+            ramp_tau(&osc.frequency(), freq.hz(), now, 0.30);
+        }
+
+        let active_mul = if is_paused { 0.0 } else { 1.0 };
+        ramp_tau(
+            &self.bed.sub_gain.gain(),
+            BED_SUB_GAIN_ACTIVE * active_mul,
+            now,
+            0.22,
+        );
+        let pad_gain = (BED_PAD_GAIN_BASE + BED_PAD_GAIN_TOUCH_SPAN * express) * active_mul;
+        ramp_tau(&self.bed.pad_gain.gain(), pad_gain, now, 0.22);
+        let pad_lp_hz = (BED_PAD_LP_BASE_HZ + BED_PAD_LP_SPAN_HZ * express).clamp(180.0, 1900.0);
+        ramp_tau(&self.bed.pad_lp.frequency(), pad_lp_hz, now, 0.16);
+        let shimmer = (BED_SHIMMER_BASE + BED_SHIMMER_SPAN * express) * active_mul;
+        ramp_tau(&self.bed.shimmer_gain.gain(), shimmer, now, 0.24);
+        let air = (BED_AIR_BASE + BED_AIR_SPAN * self.swirl_energy) * active_mul;
+        ramp_tau(&self.bed.air_gain.gain(), air, now, 0.28);
+        let pan = ((self.swirl_pos[0] - 0.5) * 1.1).clamp(-0.65, 0.65);
+        ramp_tau(&self.bed.field_pan.pan(), pan, now, 0.22);
     }
 }
 
@@ -582,6 +667,11 @@ fn step_inertial_swirl(
 #[inline]
 fn ramp(param: &web::AudioParam, value: f32, now: f64) {
     _ = param.set_target_at_time(value, now, AUDIO_SMOOTH_SEC);
+}
+
+#[inline]
+fn ramp_tau(param: &web::AudioParam, value: f32, now: f64, tau_sec: f64) {
+    _ = param.set_target_at_time(value, now, tau_sec);
 }
 
 fn update_listener_to_camera(listener: &web::AudioListener, cam_eye: Vec3, cam_target: Vec3) {

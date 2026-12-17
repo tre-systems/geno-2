@@ -308,14 +308,124 @@ impl MusicEngine {
         }
     }
 
+    /// Convert a signed scale-degree index into an exact MIDI note in the
+    /// active `root_midi + scale`, wrapping cleanly across octaves even when
+    /// `scale` includes a trailing octave (`12.0`) entry.
+    pub fn scale_step_midi(&self, step_index: i32, octave_offset: i32) -> f32 {
+        let scale = self.params.scale;
+        if scale.is_empty() {
+            return self.params.root_midi as f32 + (octave_offset * 12) as f32;
+        }
+        // Exclude duplicate trailing octave (e.g. 12.0) so degree strides step
+        // smoothly across octaves without repeating the tonic.
+        let unique_len =
+            if scale.len() > 1 && (scale[scale.len() - 1] - SEMITONES_PER_OCTAVE).abs() < 0.01 {
+                scale.len() - 1
+            } else {
+                scale.len()
+            };
+        let oct_shift = step_index.div_euclid(unique_len as i32);
+        let deg_idx = step_index.rem_euclid(unique_len as i32) as usize;
+        self.params.root_midi as f32 + scale[deg_idx] + ((octave_offset + oct_shift) * 12) as f32
+    }
+
+    /// Quantize a normalized `[0, 1]` surface position onto the active scale
+    /// across `span_octaves` octaves starting at `base_octave`, applying global
+    /// detune.
+    pub fn quantize_note(&self, norm_pos: f32, base_octave: i32, span_octaves: f32) -> Frequency {
+        let scale = self.params.scale;
+        let unique_len =
+            if scale.len() > 1 && (scale[scale.len() - 1] - SEMITONES_PER_OCTAVE).abs() < 0.01 {
+                scale.len() - 1
+            } else {
+                scale.len().max(1)
+            };
+        let total_steps = ((unique_len as f32) * span_octaves.max(0.5))
+            .round()
+            .max(1.0);
+        let step = (norm_pos.clamp(0.0, 1.0) * total_steps).round() as i32;
+        let midi = self.scale_step_midi(step, base_octave);
+        MidiNote(midi).to_freq(self.params.detune_cents)
+    }
+
+    /// Build an in-scale chord voicing around a normalized surface position,
+    /// returning one frequency per `degree_offsets` entry with global detune.
+    pub fn scale_voicing(
+        &self,
+        norm_pos: f32,
+        base_octave: i32,
+        span_octaves: f32,
+        degree_offsets: &[i32],
+    ) -> Vec<Frequency> {
+        let scale = self.params.scale;
+        let unique_len =
+            if scale.len() > 1 && (scale[scale.len() - 1] - SEMITONES_PER_OCTAVE).abs() < 0.01 {
+                scale.len() - 1
+            } else {
+                scale.len().max(1)
+            };
+        let total_steps = ((unique_len as f32) * span_octaves.max(0.5))
+            .round()
+            .max(1.0);
+        let base_step = (norm_pos.clamp(0.0, 1.0) * total_steps).round() as i32;
+        degree_offsets
+            .iter()
+            .map(|&off| {
+                let midi = self.scale_step_midi(base_step + off, base_octave);
+                MidiNote(midi).to_freq(self.params.detune_cents)
+            })
+            .collect()
+    }
+
+    /// Compute the centered mono sub frequency (`36..92 Hz`) and a 3-voice open
+    /// harmonic pad voicing locked to the current root, scale, and detune.
+    pub fn pad_chord_frequencies(&self) -> (Frequency, [Frequency; 3]) {
+        let detune = self.params.detune_cents;
+        let mut sub_hz = MidiNote(self.params.root_midi as f32 - 24.0)
+            .to_freq(detune)
+            .hz();
+        while sub_hz < 36.0 {
+            sub_hz *= 2.0;
+        }
+        while sub_hz > 92.0 {
+            sub_hz *= 0.5;
+        }
+        let scale = self.params.scale;
+        let unique_len =
+            if scale.len() > 1 && (scale[scale.len() - 1] - SEMITONES_PER_OCTAVE).abs() < 0.01 {
+                scale.len() - 1
+            } else {
+                scale.len().max(1)
+            };
+        // Pick an open fifth-like upper degree (~60% through the scale) plus
+        // an octave-or-ninth color tone so the pad stays consonant across all
+        // diatonic modes and microtonal pentatonics.
+        let fifth_step = if unique_len >= 7 {
+            4 // diatonic 5th (7 semitones in Ionian/Dorian/etc.)
+        } else if unique_len >= 5 {
+            3 // pentatonic 5th (degree index 3 -> 7 semitones)
+        } else {
+            0
+        };
+        let color_step = if unique_len >= 7 {
+            unique_len as i32 + 1 // warm 9th above the octave
+        } else {
+            unique_len as i32 // pure octave for pentatonics / drone
+        };
+        let pad0 = MidiNote(self.scale_step_midi(0, -1)).to_freq(detune);
+        let pad1 = MidiNote(self.scale_step_midi(fifth_step, -1)).to_freq(detune);
+        let pad2 = MidiNote(self.scale_step_midi(color_step, -1)).to_freq(detune);
+        (Frequency(sub_hz), [pad0, pad1, pad2])
+    }
+
     /// Generate one grid step for all voices, stamping each emitted `NoteEvent`
     /// with `start_time` (an absolute time on the caller's playback clock). This
     /// is the primitive the lookahead scheduler drives directly.
     pub fn generate_step(&mut self, start_time: f64, out_events: &mut Vec<NoteEvent>) {
         let step = self.step_counter;
         self.step_counter = self.step_counter.wrapping_add(1);
-        let phrase_idx = ((step / PHRASE_STEP_LEN) as usize) % PHRASE_ROOT_SHIFTS.len();
-        let phrase_shift = PHRASE_ROOT_SHIFTS[phrase_idx];
+        let phrase_idx = ((step / PHRASE_STEP_LEN) as usize) % PHRASE_DEGREE_SHIFTS.len();
+        let phrase_degree = PHRASE_DEGREE_SHIFTS[phrase_idx];
 
         for (i, voice) in self.voices.iter().enumerate() {
             let rng = &mut self.rngs[i];
@@ -358,7 +468,7 @@ impl MusicEngine {
                 accent = accent_gate(step, i);
                 let prob = (self.configs[i].trigger_probability * (PROB_BASE + PROB_GATE_W * gate)
                     + PROB_ACCENT_W * accent
-                    + PROB_PHRASE_W * (phrase_idx as f32 / PHRASE_ROOT_SHIFTS.len() as f32))
+                    + PROB_PHRASE_W * (phrase_idx as f32 / PHRASE_DEGREE_SHIFTS.len() as f32))
                     .clamp(PROB_MIN, PROB_MAX);
                 if rng.gen::<f32>() >= prob {
                     continue;
@@ -366,24 +476,35 @@ impl MusicEngine {
 
                 let motif = motif_for_voice(i, step);
                 let stride = (i as i32 * 2) + 1;
-                let phase = (step as i32 * stride) + motif + phrase_idx as i32;
-                let scale_pos = phase.rem_euclid(scale_len as i32);
+                // Keep all voices strictly inside the active mode/tuning by
+                // applying phrase movement in scale degrees rather than raw
+                // chromatic offsets. Bass (voice 0) biases strongly toward the
+                // phrase root/fifth so the polymetric pulse anchors the harmony.
+                let phase = if i == 0 && accent > 0.65 {
+                    phrase_degree
+                } else {
+                    (step as i32 * stride) + motif + phrase_degree
+                };
+                let unique_len = if scale_len > 1
+                    && (scale[scale_len - 1] - SEMITONES_PER_OCTAVE).abs() < 0.01
+                {
+                    scale_len - 1
+                } else {
+                    scale_len
+                };
+                let scale_pos = phase.rem_euclid(unique_len as i32);
                 let mut degree = scale[scale_pos as usize];
                 if accent > ACCENT_OCTAVE_THRESHOLD && rng.gen::<f32>() < ACCENT_OCTAVE_CHANCE {
                     degree += SEMITONES_PER_OCTAVE;
                 }
 
-                let contour = CONTOUR_DEPTH
-                    * (step as f32 * (CONTOUR_FREQ_BASE + i as f32 * CONTOUR_FREQ_VOICE_STEP))
-                        .sin();
                 let register = if gate > profile.register_high_gate {
                     profile.register_high_offset
                 } else {
                     profile.register_low_offset
                 };
                 let micro_drift = (rng.gen::<f32>() - 0.5) * MICRO_DRIFT_DEPTH;
-                midi =
-                    root_midi + phrase_shift + degree + contour + register + octave12 + micro_drift;
+                midi = root_midi + degree + register + octave12 + micro_drift;
             }
             let freq = MidiNote(midi).to_freq(self.params.detune_cents);
 
@@ -413,7 +534,7 @@ impl MusicEngine {
 // generation, named here instead of inline so the musical behavior is legible
 // and tweakable in one place.
 const SEED_MIX_PRIME: u64 = 0x9E37_79B9_7F4A_7C15;
-const PHRASE_STEP_LEN: u64 = 6;
+const PHRASE_STEP_LEN: u64 = 12;
 
 const SWING_FREQ_BASE: f32 = 0.09;
 const SWING_FREQ_VOICE_STEP: f32 = 0.03;
@@ -433,10 +554,8 @@ const PROB_MIN: f32 = 0.02;
 const PROB_MAX: f32 = 0.98;
 const ACCENT_OCTAVE_THRESHOLD: f32 = 0.84; // accent above this can jump an octave
 const ACCENT_OCTAVE_CHANCE: f32 = 0.24;
-const CONTOUR_DEPTH: f32 = 0.42;
-const CONTOUR_FREQ_BASE: f32 = 0.14;
-const CONTOUR_FREQ_VOICE_STEP: f32 = 0.04;
-const MICRO_DRIFT_DEPTH: f32 = 0.14;
+// Subtle analog pitch humanization (±1.5¢) instead of sour half-semitone drift.
+const MICRO_DRIFT_DEPTH: f32 = 0.03;
 const VEL_GATE_W: f32 = 0.58;
 const VEL_ACCENT_W: f32 = 0.22;
 const VEL_RANDOM_W: f32 = 0.20;
@@ -476,17 +595,17 @@ struct VoiceProfile {
 }
 
 const VOICE_PROFILES: [VoiceProfile; 3] = [
-    // Bass
+    // Bass — grounded D2–D3 pocket (with octave_offset -2) so hits sit cleanly above the mono sub
     VoiceProfile {
         register_high_gate: 0.78,
-        register_high_offset: -12.0,
-        register_low_offset: -24.0,
+        register_high_offset: 0.0,
+        register_low_offset: -12.0,
         vel_base: 0.48,
         vel_span: 0.34,
         dur_scale: 1.45,
         staccato: 0.28,
     },
-    // Mid
+    // Mid — warm singing core around root octave
     VoiceProfile {
         register_high_gate: 0.0,
         register_high_offset: 0.0,
@@ -496,15 +615,15 @@ const VOICE_PROFILES: [VoiceProfile; 3] = [
         dur_scale: 0.88,
         staccato: 0.48,
     },
-    // High / lead
+    // High / bell chime — stays in D5–D7 below ear-fatiguing super-high frequencies
     VoiceProfile {
         register_high_gate: 0.72,
         register_high_offset: 12.0,
-        register_low_offset: 24.0,
+        register_low_offset: 0.0,
         vel_base: 0.24,
         vel_span: 0.52,
-        dur_scale: 0.54,
-        staccato: 0.70,
+        dur_scale: 0.62,
+        staccato: 0.58,
     },
 ];
 
@@ -545,9 +664,9 @@ const MOTIF_HIGH: [i32; 10] = [0, 4, 2, 5, 1, 6, 3, 5, 2, 4];
 /// note flood after a long stall (a backgrounded, rAF-throttled tab).
 const MAX_CATCHUP_STEPS: f64 = 4.0;
 
-const PHRASE_ROOT_SHIFTS: [f32; 16] = [
-    0.0, 0.0, 5.0, 5.0, 3.0, 3.0, 7.0, 7.0, 2.0, 2.0, 8.0, 8.0, 10.0, 10.0, 5.0, 5.0,
-];
+// Diatonic/modal phrase anchors in scale degrees (root → IV → V → iii → VI → IV → V → root)
+// so harmonic movement stays strictly inside the active mode/tuning.
+const PHRASE_DEGREE_SHIFTS: [i32; 16] = [0, 0, 0, 3, 3, 4, 4, 0, 0, 5, 5, 3, 3, 4, 2, 0];
 
 fn euclidean_gate(step: u64, steps: u32, hits: u32, rotate: u32) -> f32 {
     if steps == 0 || hits == 0 {

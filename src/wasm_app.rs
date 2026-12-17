@@ -155,8 +155,9 @@ async fn init() -> anyhow::Result<()> {
             wire_overlay_buttons(&audio_ctx, &paused);
             events::wire_overlay_toggle_h(&document);
 
-            // FX buses
-            let fx = match audio::build_fx_buses(&audio_ctx) {
+            // FX buses + living foundation bed tuned to the default instrument
+            let (initial_sub, initial_pad) = engine.borrow().pad_chord_frequencies();
+            let fx = match audio::build_fx_buses(&audio_ctx, initial_sub, initial_pad) {
                 Ok(f) => f,
                 Err(e) => {
                     log::error!("audio FX graph initialization failed: {e:?}");
@@ -165,6 +166,7 @@ async fn init() -> anyhow::Result<()> {
                 }
             };
             let master_gain = fx.master_gain.clone();
+            let master_lp = fx.master_lp.clone();
             let initial_scale = query_render_scale(&window);
             let initial_profiling = query_render_profiling(&window);
             let render_forced_scale = Rc::new(Cell::new(initial_scale));
@@ -185,8 +187,12 @@ async fn init() -> anyhow::Result<()> {
             let reverb_in = fx.reverb_in.clone();
             let reverb_wet = fx.reverb_wet.clone();
             let delay_in = fx.delay_in.clone();
-            let delay_feedback = fx.delay_feedback.clone();
+            let delay_l = fx.delay_l.clone();
+            let delay_r = fx.delay_r.clone();
+            let delay_fb_lr = fx.delay_fb_lr.clone();
+            let delay_fb_rl = fx.delay_fb_rl.clone();
             let delay_wet = fx.delay_wet.clone();
+            let bed = fx.bed.clone();
 
             // Per-voice master gains -> master bus, plus effect sends
             let initial_positions: Vec<Vec3> =
@@ -235,13 +241,17 @@ async fn init() -> anyhow::Result<()> {
             let drag_state = Rc::new(RefCell::new(input::DragState::default()));
             let multi_touch = Rc::new(RefCell::new(input::MultiTouchState::default()));
 
-            // Keyboard controls
-            events::wire_global_keydown(
-                engine.clone(),
-                paused.clone(),
-                master_gain.clone(),
-                canvas_for_click.clone(),
-            );
+            // Keyboard controls (with restrained acoustic confirmation cues)
+            events::wire_global_keydown(events::KeyboardWiring {
+                engine: engine.clone(),
+                paused: paused.clone(),
+                master_gain: master_gain.clone(),
+                canvas: canvas_for_click.clone(),
+                audio_ctx: audio_ctx.clone(),
+                voice_gains: voice_gains.clone(),
+                delay_sends: delay_sends.clone(),
+                reverb_sends: reverb_sends.clone(),
+            });
 
             // Pointer handlers (move/down/up)
             events::wire_input_handlers(events::InputWiring {
@@ -285,12 +295,17 @@ async fn init() -> anyhow::Result<()> {
                 delay_sends: delay_sends.clone(),
                 reverb_sends: reverb_sends.clone(),
                 voice_panners,
+                master_lp,
                 reverb_wet: reverb_wet.clone(),
                 delay_wet: delay_wet.clone(),
-                delay_feedback: delay_feedback.clone(),
+                delay_l,
+                delay_r,
+                delay_fb_lr,
+                delay_fb_rl,
                 sat_pre: sat_pre.clone(),
                 sat_wet: sat_wet.clone(),
                 sat_dry: sat_dry.clone(),
+                bed,
                 analyser: analyser.clone(),
                 analyser_buf: analyser_buf.clone(),
                 gpu,

@@ -14,15 +14,17 @@ use web_sys as web;
 
 const DRAG_START_THRESHOLD_PX: f32 = 8.0;
 const RIPPLE_INTERVAL_PX: f32 = 88.0;
-const RESEED_INTERVAL_SEC: f64 = 0.22;
+const RIBBON_INTERVAL_PX: f32 = 68.0;
+const RESEED_INTERVAL_SEC: f64 = 0.28;
 const ROOT_TABLE: [i32; 15] = [48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72];
 
-const TOUCH_BPM_MIN: f32 = 46.0;
-const TOUCH_BPM_MAX: f32 = 190.0;
-const TOUCH_BPM_SPREAD_DEPTH: f32 = 0.42;
-const TOUCH_ROTATE_DETUNE_SENSITIVITY: f32 = 76.0;
+const TOUCH_BPM_MIN: f32 = 52.0;
+const TOUCH_BPM_MAX: f32 = 165.0;
+const TOUCH_BPM_SPREAD_DEPTH: f32 = 0.26;
+const TOUCH_ROTATE_DETUNE_SENSITIVITY: f32 = 24.0;
+const TOUCH_ROTATE_DETUNE_MAX_OFFSET: f32 = 35.0;
 const TOUCH_PARAM_BLEND: f32 = 0.13;
-const TOUCH_RIPPLE_INTERVAL_PX: f32 = 118.0;
+const TOUCH_RIPPLE_INTERVAL_PX: f32 = 96.0;
 
 /// Mode scales used when a single-finger carve drop chooses a new mode.
 const MODES_ORDER: [&[f32]; 7] = [
@@ -85,6 +87,14 @@ impl InputWiring {
         let mut ms = self.mouse_state.borrow_mut();
         ms.x = uv[0] * w_px;
         ms.y = uv[1] * h_px;
+    }
+
+    fn voice_buses(&self) -> audio::VoiceBuses<'_> {
+        audio::VoiceBuses {
+            voice_gains: &self.voice_gains,
+            delay_sends: &self.delay_sends,
+            reverb_sends: &self.reverb_sends,
+        }
     }
 }
 
@@ -236,52 +246,84 @@ fn wire_pointermove(w: &InputWiring) {
             }
         };
 
-        {
+        let (ribbon_due, anchor_bpm, anchor_detune) = {
             let mut ds = w.drag_state.borrow_mut();
             if ds.active && ds.travel_px - ds.last_ripple_travel >= RIPPLE_INTERVAL_PX {
                 ds.last_ripple_travel = ds.travel_px;
                 let amp = (1.05 + 1.35 * motion + 0.65 * travel_n).clamp(0.6, 2.4);
                 w.queue_ripple([uvx, uvy], amp);
             }
-        }
-
-        let mut eng = w.engine.borrow_mut();
-        eng.set_bpm(Bpm::new(
-            (50.0 + 122.0 * travel_n + 24.0 * motion).clamp(38.0, 180.0),
-        ));
-        let detune = ((0.5 - uvy) * 220.0 + spin_accum.sin() * 145.0 + (uvx - 0.5) * 90.0)
-            .clamp(-200.0, 200.0);
-        eng.set_detune_cents(Cents::new(detune));
-
-        let voice_len = eng.voices.len().max(1);
-        let base_radius = (0.22 + 0.86 * travel_n).clamp(0.20, 1.12);
-        let carve_phase = spin_accum * 0.95
-            + (uvx - 0.5) * std::f32::consts::TAU
-            + ((pos.x - start_x) / w_px - (pos.y - start_y) / h_px) * 3.1;
-        for i in 0..eng.voices.len() {
-            let lane = i as f32 / voice_len as f32;
-            let phase = carve_phase
-                + i as f32 * (std::f32::consts::TAU / voice_len as f32)
-                + travel_n * (2.2 + lane * 1.7)
-                + spin_n * (0.8 + lane * 1.1);
-            let fold = (phase * (1.8 + lane * 0.6)).sin();
-            let x = base_radius * (0.46 + 0.52 * lane) * phase.cos() + 0.28 * fold;
-            let z = base_radius * (0.78 - 0.30 * lane) * phase.sin() - 0.18 * fold;
-            eng.set_voice_position(i, Vec3::new(x.clamp(-1.2, 1.2), 0.0, z.clamp(-1.2, 1.2)));
-
-            let base_prob = match i {
-                0 => 0.44,
-                1 => 0.58,
-                _ => 0.40,
+            let ribbon = if ds.active && ds.travel_px - ds.last_ribbon_travel >= RIBBON_INTERVAL_PX
+            {
+                ds.last_ribbon_travel = ds.travel_px;
+                true
+            } else {
+                false
             };
-            let mod_prob =
-                0.26 * motion + 0.22 * travel_n + 0.10 * (0.5 + 0.5 * (phase * 2.1).sin());
-            eng.configs[i].trigger_probability = (base_prob + mod_prob).clamp(0.10, 0.95);
+            (ribbon, ds.anchor_bpm, ds.anchor_detune)
+        };
+
+        {
+            let mut eng = w.engine.borrow_mut();
+            let base_bpm = if anchor_bpm >= 30.0 {
+                anchor_bpm
+            } else {
+                eng.params.bpm.get()
+            };
+            // Breathe tempo musically around the player's anchor rather than
+            // slamming to an arbitrary speed.
+            let bpm_target = (base_bpm * (0.86 + 0.34 * travel_n + 0.08 * motion))
+                .clamp(TOUCH_BPM_MIN, TOUCH_BPM_MAX);
+            let cur_bpm = eng.params.bpm.get();
+            eng.set_bpm(Bpm::new(lerp(cur_bpm, bpm_target, 0.18)));
+            // Subtle expressive analog pitch bend (±26¢) while sculpting;
+            // restores cleanly on drop so the instrument stays in tune.
+            let bend = ((0.5 - uvy) * 16.0 + spin_accum.sin() * 12.0).clamp(-26.0, 26.0);
+            let detune = (anchor_detune + bend).clamp(-200.0, 200.0);
+            eng.set_detune_cents(Cents::new(detune));
+
+            let voice_len = eng.voices.len().max(1);
+            let base_radius = (0.22 + 0.86 * travel_n).clamp(0.20, 1.12);
+            let carve_phase = spin_accum * 0.95
+                + (uvx - 0.5) * std::f32::consts::TAU
+                + ((pos.x - start_x) / w_px - (pos.y - start_y) / h_px) * 3.1;
+            for i in 0..eng.voices.len() {
+                let lane = i as f32 / voice_len as f32;
+                let phase = carve_phase
+                    + i as f32 * (std::f32::consts::TAU / voice_len as f32)
+                    + travel_n * (2.2 + lane * 1.7)
+                    + spin_n * (0.8 + lane * 1.1);
+                let fold = (phase * (1.8 + lane * 0.6)).sin();
+                let x = base_radius * (0.46 + 0.52 * lane) * phase.cos() + 0.28 * fold;
+                let z = base_radius * (0.78 - 0.30 * lane) * phase.sin() - 0.18 * fold;
+                eng.set_voice_position(i, Vec3::new(x.clamp(-1.2, 1.2), 0.0, z.clamp(-1.2, 1.2)));
+
+                let base_prob = match i {
+                    0 => 0.44,
+                    1 => 0.58,
+                    _ => 0.40,
+                };
+                let mod_prob =
+                    0.22 * motion + 0.18 * travel_n + 0.08 * (0.5 + 0.5 * (phase * 2.1).sin());
+                eng.configs[i].trigger_probability = (base_prob + mod_prob).clamp(0.10, 0.92);
+            }
+            if reseed_due {
+                let vi = ((travel_px / 52.0).floor() as usize + (spin_n * 13.0).round() as usize)
+                    % voice_len;
+                eng.reseed_voice(vi, None);
+            }
         }
-        if reseed_due {
-            let vi = ((travel_px / 52.0).floor() as usize + (spin_n * 13.0).round() as usize)
-                % voice_len;
-            eng.reseed_voice(vi, None);
+
+        if ribbon_due {
+            let eng = w.engine.borrow();
+            audio::emit_ribbon_note(
+                &w.audio_ctx,
+                &eng,
+                w.voice_buses(),
+                uvx,
+                uvy,
+                (0.35 + 0.65 * motion).clamp(0.0, 1.0),
+            );
         }
 
         if peak_motion > 18.0 {
@@ -334,8 +376,11 @@ fn handle_performance_touch_move(w: &InputWiring, w_px: f32, h_px: f32) {
     let rotate_n = (angle_delta.abs() / std::f32::consts::PI).clamp(0.0, 1.0);
     let bpm_target = (initial_bpm * (1.0 + (spread_ratio - 1.0) * TOUCH_BPM_SPREAD_DEPTH))
         .clamp(TOUCH_BPM_MIN, TOUCH_BPM_MAX);
-    let detune_target =
-        (initial_detune + angle_delta * TOUCH_ROTATE_DETUNE_SENSITIVITY).clamp(-160.0, 160.0);
+    let detune_offset = (angle_delta * TOUCH_ROTATE_DETUNE_SENSITIVITY).clamp(
+        -TOUCH_ROTATE_DETUNE_MAX_OFFSET,
+        TOUCH_ROTATE_DETUNE_MAX_OFFSET,
+    );
+    let detune_target = (initial_detune + detune_offset).clamp(-200.0, 200.0);
 
     {
         let mut eng = w.engine.borrow_mut();
@@ -409,6 +454,15 @@ fn handle_performance_touch_move(w: &InputWiring, w_px: f32, h_px: f32) {
         let amp =
             (0.72 + 0.30 * count_n + 0.26 * spread_motion + 0.20 * rotate_n).clamp(0.55, 1.55);
         w.queue_ripple(uv, amp);
+        let eng = w.engine.borrow();
+        audio::emit_ribbon_note(
+            &w.audio_ctx,
+            &eng,
+            w.voice_buses(),
+            uv[0],
+            uv[1],
+            (0.32 + 0.35 * count_n + 0.33 * spread_motion).clamp(0.0, 1.0),
+        );
     }
 }
 
@@ -443,7 +497,12 @@ fn wire_pointerdown(w: &InputWiring) {
 
             start_or_update_performance_touch(&w, pointer_count);
         } else {
-            // ── Single pointer: existing behavior ──
+            // ── Single pointer: instant tactile pluck + anchor groove ──
+            _ = w.audio_ctx.resume();
+            let (cur_bpm, cur_detune) = {
+                let eng = w.engine.borrow();
+                (eng.params.bpm.get(), eng.params.detune_cents.get())
+            };
             {
                 let mut ds = w.drag_state.borrow_mut();
                 ds.pending = true;
@@ -456,7 +515,10 @@ fn wire_pointerdown(w: &InputWiring) {
                 ds.spin_accum = 0.0;
                 ds.peak_motion = 0.0;
                 ds.last_ripple_travel = 0.0;
+                ds.last_ribbon_travel = 0.0;
                 ds.last_reseed_time = now;
+                ds.anchor_bpm = cur_bpm;
+                ds.anchor_detune = cur_detune;
             }
 
             {
@@ -464,11 +526,15 @@ fn wire_pointerdown(w: &InputWiring) {
                 ms.down = true;
                 ms.x = pos.x;
                 ms.y = pos.y;
-                ms.gesture_energy = ms.gesture_energy.max(0.15);
-                ms.gesture_flash = ms.gesture_flash.max(0.10);
+                ms.gesture_energy = ms.gesture_energy.max(0.24);
+                ms.gesture_flash = ms.gesture_flash.max(0.16);
             }
 
             let [uvx, uvy] = input::pointer_canvas_uv(&ev, &w.canvas);
+            {
+                let eng = w.engine.borrow();
+                audio::emit_touch_pluck(&w.audio_ctx, &eng, w.voice_buses(), uvx, uvy);
+            }
             w.queue_ripple([uvx, uvy], 1.15);
         }
 
@@ -521,6 +587,15 @@ fn start_or_update_performance_touch(w: &InputWiring, pointer_count: usize) {
         let count_n = ((pointer_count.saturating_sub(1)) as f32 / 4.0).clamp(0.0, 1.0);
         w.bump_gesture(0.42 + 0.28 * count_n, 0.22 + 0.16 * count_n);
         if started {
+            let eng = w.engine.borrow();
+            audio::emit_multitouch_bloom(
+                &w.audio_ctx,
+                &eng,
+                w.voice_buses(),
+                c_uv[0],
+                c_uv[1],
+                pointer_count,
+            );
             w.queue_ripple(c_uv, 1.12 + 0.22 * count_n);
         }
     }
@@ -540,19 +615,24 @@ fn wire_pointerup(w: &InputWiring) {
         let was_multitouch = gesture_kind != TouchGestureKind::None;
 
         // Remove pointer and check if a multi-finger surface should end.
-        let multitouch_release_uv = {
+        let multitouch_release = {
             let mut mt = w.multi_touch.borrow_mut();
             mt.pointers.remove(&pid);
             mt.current_centroid = mt.centroid_px();
 
             if was_multitouch && mt.pointers.is_empty() {
-                // Snapshot centroid before reset (prefer stored centroid over last pointer position).
+                // Snapshot centroid & baseline detune before reset so rotation
+                // behaves like a reversible expressive bend.
                 let final_pos = mt.current_centroid.unwrap_or([pos.x, pos.y]);
+                let restore_detune = mt.initial_detune;
                 mt.reset_gesture();
-                Some([
-                    (final_pos[0] / w.canvas.width().max(1) as f32).clamp(0.0, 1.0),
-                    (final_pos[1] / w.canvas.height().max(1) as f32).clamp(0.0, 1.0),
-                ])
+                Some((
+                    [
+                        (final_pos[0] / w.canvas.width().max(1) as f32).clamp(0.0, 1.0),
+                        (final_pos[1] / w.canvas.height().max(1) as f32).clamp(0.0, 1.0),
+                    ],
+                    restore_detune,
+                ))
             } else if was_multitouch {
                 let count = mt.pointers.len();
                 if count >= 2 {
@@ -565,7 +645,6 @@ fn wire_pointerup(w: &InputWiring) {
                         mt.initial_angle = 0.0;
                     }
                     mt.initial_bpm = eng.params.bpm.get();
-                    mt.initial_detune = eng.params.detune_cents.get();
                     mt.initial_centroid = mt.centroid_px().unwrap_or(mt.initial_centroid);
                     mt.motion_px = 0.0;
                     mt.last_ripple_motion = 0.0;
@@ -578,7 +657,10 @@ fn wire_pointerup(w: &InputWiring) {
             }
         };
 
-        if let Some(uv) = multitouch_release_uv {
+        if let Some((uv, restore_detune)) = multitouch_release {
+            w.engine
+                .borrow_mut()
+                .set_detune_cents(Cents::new(restore_detune));
             w.queue_ripple(uv, 0.78);
             w.mouse_state.borrow_mut().down = false;
             log::info!("[gesture] multitouch surface end");
@@ -601,6 +683,8 @@ fn wire_pointerup(w: &InputWiring) {
             travel_px,
             spin_accum,
             peak_motion,
+            anchor_bpm,
+            anchor_detune,
         ) = {
             let mut ds = w.drag_state.borrow_mut();
             let had_gesture = ds.pending || ds.active;
@@ -619,6 +703,8 @@ fn wire_pointerup(w: &InputWiring) {
             let travel = ds.travel_px;
             let spin = ds.spin_accum;
             let peak = ds.peak_motion;
+            let abpm = ds.anchor_bpm;
+            let adetune = ds.anchor_detune;
             ds.active = false;
             ds.pending = false;
             (
@@ -630,6 +716,8 @@ fn wire_pointerup(w: &InputWiring) {
                 travel,
                 spin,
                 peak,
+                abpm,
+                adetune,
             )
         };
 
@@ -669,12 +757,18 @@ fn wire_pointerup(w: &InputWiring) {
                 let mut eng = w.engine.borrow_mut();
                 eng.params.root_midi = root;
                 eng.params.scale = mode;
+                let base_bpm = if anchor_bpm >= 30.0 {
+                    anchor_bpm
+                } else {
+                    eng.params.bpm.get()
+                };
                 eng.set_bpm(Bpm::new(
-                    (50.0 + 122.0 * travel_n + 22.0 * motion_n).clamp(38.0, 180.0),
+                    (base_bpm * (0.90 + 0.24 * travel_n + 0.06 * motion_n))
+                        .clamp(TOUCH_BPM_MIN, TOUCH_BPM_MAX),
                 ));
-                let detune = ((0.5 - uvy) * 220.0 + spin_accum.sin() * 160.0 + (uvx - 0.5) * 90.0)
-                    .clamp(-200.0, 200.0);
-                eng.set_detune_cents(Cents::new(detune));
+                // Clean, reversible return of temporary drag bend so the
+                // instrument stays centered on the user's chosen detune.
+                eng.set_detune_cents(Cents::new(anchor_detune));
                 let voice_len = eng.voices.len();
                 for i in 0..voice_len {
                     eng.reseed_voice(i, None);

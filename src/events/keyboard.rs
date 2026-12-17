@@ -1,3 +1,4 @@
+use crate::audio;
 use crate::core::{Bpm, Cents, MusicEngine};
 use crate::core::{
     AEOLIAN, C_MAJOR_PENTATONIC, DORIAN, IONIAN, LOCRIAN, LYDIAN, MIXOLYDIAN, PHRYGIAN,
@@ -8,6 +9,33 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys as web;
+
+#[derive(Clone)]
+pub struct KeyboardWiring {
+    pub engine: Rc<RefCell<MusicEngine>>,
+    pub paused: Rc<RefCell<bool>>,
+    pub master_gain: web::GainNode,
+    pub canvas: web::HtmlCanvasElement,
+    pub audio_ctx: web::AudioContext,
+    pub voice_gains: Rc<Vec<web::GainNode>>,
+    pub delay_sends: Rc<Vec<web::GainNode>>,
+    pub reverb_sends: Rc<Vec<web::GainNode>>,
+}
+
+impl KeyboardWiring {
+    fn play_cue(&self) {
+        let eng = self.engine.borrow();
+        audio::emit_key_cue(
+            &self.audio_ctx,
+            &eng,
+            audio::VoiceBuses {
+                voice_gains: &self.voice_gains,
+                delay_sends: &self.delay_sends,
+                reverb_sends: &self.reverb_sends,
+            },
+        );
+    }
+}
 
 thread_local! {
     static MASTER_UNMUTED_GAIN: RefCell<Option<f32>> = const { RefCell::new(None) };
@@ -31,28 +59,29 @@ fn update_hint_after_change(engine: &Rc<RefCell<MusicEngine>>) {
     }
 }
 
-pub fn handle_global_keydown(
-    ev: &web::KeyboardEvent,
-    engine: &Rc<RefCell<MusicEngine>>,
-    paused: &Rc<RefCell<bool>>,
-    master_gain: &web::GainNode,
-    canvas: &web::HtmlCanvasElement,
-) {
+pub fn handle_global_keydown(ev: &web::KeyboardEvent, w: &KeyboardWiring) {
     let key = ev.key();
+    let engine = &w.engine;
+    let paused = &w.paused;
+    let master_gain = &w.master_gain;
+    let canvas = &w.canvas;
     if let Some(midi) = root_midi_for_key(&key) {
         engine.borrow_mut().params.root_midi = midi;
         update_hint_after_change(engine);
+        w.play_cue();
         return;
     }
     if let Some(scale) = mode_scale_for_digit(&key) {
         engine.borrow_mut().params.scale = scale;
         update_hint_after_change(engine);
+        w.play_cue();
         return;
     }
     match key.as_str() {
         "p" | "P" => {
             engine.borrow_mut().params.scale = C_MAJOR_PENTATONIC;
             update_hint_after_change(engine);
+            w.play_cue();
         }
         "r" | "R" => {
             let voice_len = engine.borrow().voices.len();
@@ -74,6 +103,7 @@ pub fn handle_global_keydown(
             eng.params.scale = modes[mi];
             drop(eng);
             update_hint_after_change(engine);
+            w.play_cue();
         }
         " " => {
             let mut p = paused.borrow_mut();
@@ -187,22 +217,11 @@ pub fn wire_overlay_toggle_h(document: &web::Document) {
     }
 }
 
-pub fn wire_global_keydown(
-    engine: Rc<RefCell<MusicEngine>>,
-    paused: Rc<RefCell<bool>>,
-    master_gain: web::GainNode,
-    canvas: web::HtmlCanvasElement,
-) {
+pub fn wire_global_keydown(w: KeyboardWiring) {
     if let Some(window) = web::window() {
         let closure =
             wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web::KeyboardEvent| {
-                super::keyboard::handle_global_keydown(
-                    &ev,
-                    &engine,
-                    &paused,
-                    &master_gain,
-                    &canvas,
-                );
+                super::keyboard::handle_global_keydown(&ev, &w);
             }) as Box<dyn FnMut(_)>);
         _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
         closure.forget();

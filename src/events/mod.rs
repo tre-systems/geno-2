@@ -5,6 +5,6 @@ pub mod keymap;
 pub mod pointer;
 
 #[cfg(target_arch = "wasm32")]
-pub use keyboard::{wire_global_keydown, wire_overlay_toggle_h};
+pub use keyboard::{wire_global_keydown, wire_overlay_toggle_h, KeyboardWiring};
 #[cfg(target_arch = "wasm32")]
 pub use pointer::{wire_input_handlers, InputWiring};

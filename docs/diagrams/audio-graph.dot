@@ -62,9 +62,10 @@ digraph AudioGraph {
       labelloc=t, labeljust=l,
       color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    OSC [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>OscillatorNode ×2</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">waveform + detuned chorus</FONT></TD></TR></TABLE>>];
-    ENV [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>env GainNode</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">attack · sustain · release</FONT></TD></TR></TABLE>>];
-    OSC -> ENV;
+    OSC  [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Osc ×2 + harmonic</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">detuned pair + sub/bell</FONT></TD></TR></TABLE>>];
+    FILT [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Resonant LP env</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">key-tracked · brightness</FONT></TD></TR></TABLE>>];
+    ENV  [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>env GainNode</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">attack · sustain · release</FONT></TD></TR></TABLE>>];
+    OSC -> FILT -> ENV;
   }
 
   // ---- Three parallel paths from the envelope ----
@@ -95,8 +96,8 @@ digraph AudioGraph {
       labelloc=t, labeljust=l,
       color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    RIN  [label=<<B>reverb_in</B>>];
-    CONV [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>ConvolverNode</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">procedural impulse</FONT></TD></TR></TABLE>>];
+    RIN  [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>reverb_in + pre-delay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">24 ms pre-delay</FONT></TD></TR></TABLE>>];
+    CONV [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Convolver + post-LP</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">darkening hall · 12 ERs</FONT></TD></TR></TABLE>>];
     RWET [label=<<B>reverb_wet</B>>];
     RIN -> CONV -> RWET;
   }
@@ -105,19 +106,36 @@ digraph AudioGraph {
     graph [
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="16" COLOR="#a5610a"><B>DELAY BUS</B></FONT></TD></TR>
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Low-passed feedback loop.</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="16" COLOR="#a5610a"><B>STEREO DUB DELAY</B></FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Tempo-synced ping-pong with HP/LP loop.</FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    DIN   [label=<<B>delay_in</B>>];
-    DLY   [label=<<B>DelayNode</B>>];
-    DTONE [label=<<B>lowpass tone</B>>];
+    DIN   [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>delay_in → HPF</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">160 Hz bass cut</FONT></TD></TR></TABLE>>];
+    DLY   [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Delay L ↔ R</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">dotted 8th · 8th</FONT></TD></TR></TABLE>>];
+    DTONE [label=<<B>LP tone + L/R pan</B>>];
     DWET  [label=<<B>delay_wet</B>>];
     DIN -> DLY -> DTONE -> DWET;
-    DTONE -> DLY [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">feedback</FONT></TD></TR></TABLE>>, color="#a5610a", fontcolor="#a5610a", constraint=false];
+    DTONE -> DLY [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">cross-feedback</FONT></TD></TR></TABLE>>, color="#a5610a", fontcolor="#a5610a", constraint=false];
+  }
+
+  subgraph cluster_bed {
+    graph [
+      label=<
+        <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="16" COLOR="#a5610a"><B>FOUNDATION BED</B></FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Tracks active key; blooms with touch/swirl.</FONT></TD></TR>
+        </TABLE>
+      >,
+      labelloc=t, labeljust=l,
+      color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
+    ];
+    SUB     [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Mono Sub + Brown Air</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">36–92 Hz LP · 320 Hz air</FONT></TD></TR></TABLE>>];
+    PAD     [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>3-Voice Drift Pad</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">LFOs · LP · mid-dip · pan</FONT></TD></TR></TABLE>>];
+    SHIMMER [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Chebyshev T2 Shimmer</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">4× oversampled · wet-only</FONT></TD></TR></TABLE>>];
+    PAD -> SHIMMER;
   }
 
   // ---- Master chain ----
@@ -126,16 +144,16 @@ digraph AudioGraph {
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
           <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="16" COLOR="#a5610a"><B>MASTER</B></FONT></TD></TR>
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Sum bus → tone → saturation → compression.</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Sum → tone → 4× tanh tape → glue comp → limiter.</FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
     ];
     MASTER [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>master_gain</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">sum bus</FONT></TD></TR></TABLE>>];
-    TONE   [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>highpass → lowpass</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">tone shaping</FONT></TD></TR></TABLE>>];
-    SAT    [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>WaveShaper</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">arctan · wet/dry</FONT></TD></TR></TABLE>>];
-    COMP   [label=<<B>Compressor + makeup</B>>];
+    TONE   [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>34 Hz HP · mid-dip · LP</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">0.1 Hz breath LFO</FONT></TD></TR></TABLE>>];
+    SAT    [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>4× tanh Tape</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">parallel wet/dry</FONT></TD></TR></TABLE>>];
+    COMP   [label=<<B>Glue Comp + Limiter</B>>];
     MASTER -> TONE -> SAT -> COMP;
   }
 
@@ -149,12 +167,15 @@ digraph AudioGraph {
   ENV -> VG  [lhead=cluster_voice, label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">voice</FONT></TD></TR></TABLE>>];
   ENV -> RIN [lhead=cluster_reverb, label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">reverb send</FONT></TD></TR></TABLE>>, style=dashed, color="#6b7280", fontcolor="#6b7280"];
   ENV -> DIN [lhead=cluster_delay, label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">delay send</FONT></TD></TR></TABLE>>, style=dashed, color="#6b7280", fontcolor="#6b7280"];
+  SUB -> MASTER;
+  PAD -> MASTER;
+  SHIMMER -> RIN [style=dashed, color="#6b7280"];
   PAN  -> MASTER [ltail=cluster_voice];
   RWET -> MASTER [ltail=cluster_reverb];
   DWET -> MASTER [ltail=cluster_delay];
   COMP -> DEST [ltail=cluster_master];
   MASTER -> ANALYSER [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">tap</FONT></TD></TR></TABLE>>, style=dashed, color="#22865a", fontcolor="#22865a", constraint=false];
 
-  // Keep the three parallel buses on one rank under the envelope.
-  { rank=same; VG; RIN; DIN; }
+  // Keep parallel buses aligned above the master chain.
+  { rank=same; VG; RIN; DIN; SUB; }
 }

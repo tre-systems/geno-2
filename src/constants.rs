@@ -24,21 +24,34 @@ pub const SWIRL_TARGET_CLICK_BONUS: f32 = 0.35;
 pub const SWIRL_ENERGY_BLEND_ALPHA: f32 = 0.18; // new = (1-α)*old + α*target
 
 // Global FX mapping weights
-pub const FX_REVERB_BASE: f32 = 0.16;
-pub const FX_REVERB_SPAN: f32 = 0.50;
+pub const FX_REVERB_BASE: f32 = 0.22;
+pub const FX_REVERB_SPAN: f32 = 0.44;
 
-pub const FX_DELAY_WET_BASE: f32 = 0.14;
-pub const FX_DELAY_WET_SWIRL: f32 = 0.30;
-pub const FX_DELAY_WET_ECHO: f32 = 0.26;
+pub const FX_DELAY_WET_BASE: f32 = 0.18;
+pub const FX_DELAY_WET_SWIRL: f32 = 0.24;
+pub const FX_DELAY_WET_ECHO: f32 = 0.20;
 
-pub const FX_DELAY_FB_BASE: f32 = 0.34;
-pub const FX_DELAY_FB_SWIRL: f32 = 0.20;
-pub const FX_DELAY_FB_ECHO: f32 = 0.19;
+pub const FX_DELAY_FB_BASE: f32 = 0.32;
+pub const FX_DELAY_FB_SWIRL: f32 = 0.18;
+pub const FX_DELAY_FB_ECHO: f32 = 0.16;
 
-pub const FX_SAT_DRIVE_MIN: f32 = 0.18;
-pub const FX_SAT_DRIVE_MAX: f32 = 1.55;
-pub const FX_SAT_WET_BASE: f32 = 0.14;
-pub const FX_SAT_WET_SPAN: f32 = 0.42;
+pub const FX_SAT_DRIVE_MIN: f32 = 0.42;
+pub const FX_SAT_DRIVE_MAX: f32 = 1.25;
+pub const FX_SAT_WET_BASE: f32 = 0.12;
+pub const FX_SAT_WET_SPAN: f32 = 0.30;
+
+// Living foundation bed mapping (pad, sub, wet-only shimmer, brown air)
+pub const BED_SUB_GAIN_ACTIVE: f32 = 0.075;
+pub const BED_PAD_GAIN_BASE: f32 = 0.062;
+pub const BED_PAD_GAIN_TOUCH_SPAN: f32 = 0.095;
+pub const BED_PAD_LP_BASE_HZ: f32 = 380.0;
+pub const BED_PAD_LP_SPAN_HZ: f32 = 1400.0;
+pub const BED_SHIMMER_BASE: f32 = 0.068;
+pub const BED_SHIMMER_SPAN: f32 = 0.24;
+pub const BED_AIR_BASE: f32 = 0.018;
+pub const BED_AIR_SPAN: f32 = 0.036;
+pub const MASTER_LP_BASE_HZ: f32 = 3400.0;
+pub const MASTER_LP_SPAN_HZ: f32 = 3400.0;
 
 // Per-voice spatial sends mapping
 pub const DIST_NORM_DIVISOR: f32 = 2.7;
@@ -87,5 +100,5 @@ pub const AUDIO_SMOOTH_SEC: f64 = 0.03;
 pub const MAX_TEXTURE_DIM: u32 = 8192;
 
 // Cap on simultaneously-sounding one-shot voices, so a frantic gesture burst
-// can't spawn unbounded oscillators. Generous — normal play stays well under it.
-pub const MAX_POLYPHONY: usize = 48;
+// can't spawn unbounded oscillators. Generous enough for strummed chords.
+pub const MAX_POLYPHONY: usize = 64;

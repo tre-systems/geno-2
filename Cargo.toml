@@ -45,11 +45,15 @@ web-sys = { version = "0.3", features = [
   "PanningModelType",
   "DistanceModelType",
   "AudioBuffer",
+  "AudioBufferSourceNode",
+  "AudioScheduledSourceNode",
   "ConvolverNode",
   "DelayNode",
   "BiquadFilterNode",
   "BiquadFilterType",
   "DynamicsCompressorNode",
+  "OverSampleType",
+  "StereoPannerNode",
 ] }
 wgpu = { version = "29.0", features = ["webgpu"] }
 glam = "0.34"

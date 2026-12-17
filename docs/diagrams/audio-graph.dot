@@ -138,6 +138,20 @@ digraph AudioGraph {
     PAD -> SHIMMER;
   }
 
+  subgraph cluster_cursor {
+    graph [
+      label=<
+        <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="16" COLOR="#a5610a"><B>LIVE CURSOR VOICE</B></FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#9a6a1f">Held mouse/touch lead; ducks sequence.</FONT></TD></TR>
+        </TABLE>
+      >,
+      labelloc=t, labeljust=l,
+      color="#f0d79a", fillcolor="#fffbf0", style="rounded,filled", penwidth=1.8, margin=18
+    ];
+    CUR [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>CursorVoice</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">tri+saw · vibrato · LP · pan</FONT></TD></TR></TABLE>>];
+  }
+
   // ---- Master chain ----
   subgraph cluster_master {
     graph [
@@ -170,12 +184,17 @@ digraph AudioGraph {
   SUB -> MASTER;
   PAD -> MASTER;
   SHIMMER -> RIN [style=dashed, color="#6b7280"];
+  CUR -> MASTER;
+  CUR -> RIN [style=dashed, color="#6b7280"];
+  CUR -> DIN [style=dashed, color="#6b7280"];
   PAN  -> MASTER [ltail=cluster_voice];
   RWET -> MASTER [ltail=cluster_reverb];
   DWET -> MASTER [ltail=cluster_delay];
   COMP -> DEST [ltail=cluster_master];
-  MASTER -> ANALYSER [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">tap</FONT></TD></TR></TABLE>>, style=dashed, color="#22865a", fontcolor="#22865a", constraint=false];
+  MASTER -> ANALYSER [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">tap</FONT></TD></TR></TABLE>>, style=dashed, color="#22865a", fontcolor="#22865a"];
 
-  // Keep parallel buses aligned above the master chain.
+  // Keep sources above parallel buses, and keep visual tap beside output.
+  { rank=same; ENV; CUR; }
   { rank=same; VG; RIN; DIN; SUB; }
+  { rank=same; DEST; ANALYSER; }
 }

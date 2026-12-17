@@ -24,7 +24,7 @@ The toolchain is plain `stable` (`rust-toolchain.toml`) — no nightly, no threa
 
 ```
 src/
-├── lib.rs            # Crate root: module wiring; re-exports `start` (the only WASM export)
+├── lib.rs            # Crate root: module wiring; re-exports `start` (other WASM APIs live in control/offline/perf)
 ├── wasm_app.rs       # Composition root: build AudioContext + engine + FX + voices + GPU, wire events, start the loop
 ├── instrument.rs     # Shared default instrument (voices, tempo, scale, seed) used by realtime + offline
 ├── offline.rs        # Headless deterministic render to a 32-bit WAV under an OfflineAudioContext
@@ -198,7 +198,7 @@ The instrument can be driven from a separate local panel without rendering contr
 
 - `npm run build` → `wasm-pack build --target web --release`, then `scripts/gen-env.js` stamps `pkg/env.js` with the git short SHA, `scripts/assemble-dist.mjs` copies an explicit allowlist into a clean `dist/`, and `scripts/verify-build.mjs` checks required files, a 400 KiB compiled WASM size budget, versioned WASM loading, discoverability metadata, generated configuration, and browser/cache policy before the artifact can ship.
 - Cloudflare Assets serves the app directly; `run_worker_first` is limited to `/room/*`, and that legacy relay path returns 404 unless `RELAY_ENABLED=true`. Static `_headers` sets browser hardening headers, keeps HTML and `env.js` revalidated, and marks the JS glue/wasm immutable. `index.html` still versions both the JS and wasm URLs with `?v=<git-sha>`, so a deploy is picked up immediately while the heavy assets cache efficiently.
-- `npm run dev` builds and serves locally; `npm run deploy` builds and ships it. CI (`.github/workflows/ci.yml`) runs `npm run check` on every push/PR: Rust formatting, host and `wasm32-unknown-unknown` clippy, unit/integration tests, repository-owned JavaScript parsing, diagram validation, a verified production artifact (including the WASM size budget), Puppeteer smoke tests in both unsupported-WebGPU fallback mode and software WebGPU (`--enable-unsafe-swiftshader`, exercising `GpuState`, forced low scale, and GPU timestamp profiling), the deterministic offline WAV render with RMS/non-silence assertions (`offline:test`), relay security checks (`relay:test`, `cf-relay:test`), local control-panel pairing (`display:test`), and Wrangler-driven `_headers` verification (`headers:test`). Passing `main` builds deploy to Cloudflare when the Cloudflare secrets are present.
+- `npm run dev` builds and serves locally; `npm run deploy` builds and ships it. CI (`.github/workflows/ci.yml`) runs `npm run check` on every push/PR: Rust formatting, host and `wasm32-unknown-unknown` clippy, unit/integration tests, repository-owned JavaScript parsing, diagram validation, a verified production artifact (including the WASM size budget), Puppeteer smoke tests in both unsupported-WebGPU fallback mode and software WebGPU (`--enable-unsafe-swiftshader`, exercising `GpuState`, forced low scale, and GPU timestamp profiling), the deterministic offline WAV render with RMS/non-silence assertions (`offline:test`), Launch Control XL 3 driver tests (`xl3:test`), relay security checks (`relay:test`, `cf-relay:test`), local control-panel pairing (`display:test`), and Wrangler-driven `_headers` verification (`headers:test`). Passing `main` builds deploy to Cloudflare when the Cloudflare secrets are present.
 
 ## What This Architecture Deliberately Does Not Include
 

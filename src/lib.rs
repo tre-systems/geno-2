@@ -1,3 +1,9 @@
+//! Geno-2 audiovisual engine (`app-web`).
+//!
+//! Pure-Rust core modules (`core`, `input`, `instrument`, `render_scale`,
+//! `render_profile`, `events::keymap`) compile on the host for unit testing,
+//! while WebAudio, WebGPU, DOM, and WASM entrypoints are gated to `wasm32`.
+
 pub mod core;
 pub mod events;
 pub mod input;

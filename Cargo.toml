@@ -2,9 +2,14 @@
 name = "app-web"
 version = "1.2.0"
 edition = "2021"
+authors = ["Robert Gilks"]
 license = "MIT"
 description = "Geno-2 audiovisual engine (Rust/WASM/WebGPU/WebAudio)"
+homepage = "https://geno-2.tre.systems/"
 repository = "https://github.com/tre-systems/geno-2"
+readme = "README.md"
+keywords = ["webgpu", "webaudio", "wasm", "generative", "synthesizer"]
+categories = ["multimedia::audio", "rendering", "wasm"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

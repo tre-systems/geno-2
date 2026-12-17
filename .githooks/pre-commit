@@ -4,7 +4,7 @@ set -e
 
 echo "[pre-commit] Running fast checks (fmt, clippy, unit tests)..."
 
-# Format check and lint/tests for Rust (skip app-web to keep this fast)
+# Format check, host + wasm32 clippy, and unit tests
 npm run check:rust >/dev/null
 
 echo "[pre-commit] OK"

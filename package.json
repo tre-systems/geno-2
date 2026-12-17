@@ -35,13 +35,15 @@
   },
   "keywords": [
     "generative-art",
+    "generative-music",
     "webgpu",
     "webaudio",
+    "webmidi",
     "wasm",
     "rust",
-    "generative-music"
+    "synthesizer"
   ],
-  "author": "",
+  "author": "Robert Gilks",
   "license": "MIT",
   "type": "commonjs",
   "bugs": {

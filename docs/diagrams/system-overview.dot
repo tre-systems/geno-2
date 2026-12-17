@@ -57,7 +57,7 @@ digraph SystemOverview {
       labelloc=t, labeljust=l,
       color="#99d5cf", fillcolor="#f0fdfa", style="rounded,filled", penwidth=1.8, margin=22
     ];
-    H1 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Cloudflare Worker</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">worker.js · dist/: app_web.js + _bg.wasm + index.html</FONT></TD></TR></TABLE>>, fillcolor="#e6fffb:#ffffff", color="#0f766e"];
+    H1 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Cloudflare Workers + Assets</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">dist/: index.html · app_web.js · _bg.wasm · xl3.mjs</FONT></TD></TR></TABLE>>, fillcolor="#e6fffb:#ffffff", color="#0f766e"];
   }
 
   // ---- Browser ----
@@ -74,7 +74,7 @@ digraph SystemOverview {
     ];
     B1 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>index.html bootstrap</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">checks navigator.gpu + AudioContext, imports app_web.js</FONT></TD></TR></TABLE>>, fillcolor="#edf7ff:#ffffff", color="#2f80ed"];
     B2 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>requestAnimationFrame loop</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">FrameContext::frame, every frame</FONT></TD></TR></TABLE>>, fillcolor="#edf7ff:#ffffff", color="#2f80ed"];
-    B3 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Input</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">pointer · keyboard · multitouch</FONT></TD></TR></TABLE>>, fillcolor="#edf7ff:#ffffff", color="#2f80ed"];
+    B3 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Input &amp; Hardware</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">pointer · keyboard · multitouch · Launch Control XL 3</FONT></TD></TR></TABLE>>, fillcolor="#edf7ff:#ffffff", color="#2f80ed"];
     B1 -> B2 [style=invis];
     B2 -> B3 [style=invis];
   }
@@ -124,8 +124,8 @@ digraph SystemOverview {
       labelloc=t, labeljust=l,
       color="#d6c6ee", fillcolor="#fbf8ff", style="rounded,filled", penwidth=1.8, margin=22
     ];
-    G1 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Waves pass</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">waves.wgsl · swirl · voice influence · ripples → HDR</FONT></TD></TR></TABLE>>, fillcolor="#f5f3ff:#ffffff", color="#7c3aed"];
-    G2 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Bloom + composite</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">post.wgsl · bright-pass · blur · ACES · grain</FONT></TD></TR></TABLE>>, fillcolor="#f5f3ff:#ffffff", color="#7c3aed"];
+    G1 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Waves pass</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">waves.wgsl · swirl · voices · ripples → adaptive HDR</FONT></TD></TR></TABLE>>, fillcolor="#f5f3ff:#ffffff", color="#7c3aed"];
+    G2 [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Bloom + composite</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">post.wgsl · bright-pass · blur · ACES · GPU profiler</FONT></TD></TR></TABLE>>, fillcolor="#f5f3ff:#ffffff", color="#7c3aed"];
   }
 
   // ---- Outputs ----
@@ -137,7 +137,7 @@ digraph SystemOverview {
 
   B1 -> C1 [lhead=cluster_core, label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">init</FONT></TD></TR></TABLE>>];
   B2 -> C3 [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">frame()</FONT></TD></TR></TABLE>>];
-  B3 -> C3 [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">pointer · keys</FONT></TD></TR></TABLE>>, color="#6b7280", fontcolor="#6b7280", style=dashed];
+  B3 -> C3 [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">pointer · keys · MIDI</FONT></TD></TR></TABLE>>, color="#6b7280", fontcolor="#6b7280", style=dashed];
 
   C1 -> C3 [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">owns / drives</FONT></TD></TR></TABLE>>];
   C2 -> C3 [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">NoteEvents</FONT></TD></TR></TABLE>>];

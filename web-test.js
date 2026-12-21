@@ -112,6 +112,7 @@ async function runPass(mode, targetUrl) {
 
   try {
     const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
     const logs = [];
     const runtimeErrors = [];
 
@@ -201,13 +202,7 @@ async function runPass(mode, targetUrl) {
       throw new Error("social preview image is missing or invalid");
 
     await page.waitForSelector("#app-canvas", { timeout: 10000 });
-
-    const box = await page.$eval("#app-canvas", (el) => {
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-
-    await page.waitForSelector("#display-start", { timeout: 10000 });
+    await page.waitForSelector("#start-overlay", { timeout: 10000 });
 
     if (mode === "swiftshader") {
       const gotGpu = await waitForLog(
@@ -230,82 +225,239 @@ async function runPass(mode, targetUrl) {
       );
     }
 
-    const overlayInitiallyHidden = await page.evaluate(() => {
-      const el = document.getElementById("start-overlay");
-      if (!el) return "missing";
-      const style = el.getAttribute("style") || "";
-      const byStyle = /display:\s*none/.test(style);
-      const byClass = el.classList.contains("hidden");
-      return byStyle || byClass ? "hidden" : "visible";
+    const isOverlayVisible = () =>
+      page.evaluate(() => {
+        const el = document.getElementById("start-overlay");
+        if (!el) return "missing";
+        const open = el instanceof HTMLDialogElement ? el.open : !el.classList.contains("hidden");
+        const displayed = getComputedStyle(el).display !== "none";
+        return open && displayed ? "visible" : "hidden";
+      });
+
+    if (await page.$("#display-start")) {
+      throw new Error("redundant #display-start ('tap to start') element should not exist");
+    }
+
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("instrument did not start with the initial help overlay visible");
+    }
+
+    const measureOverlayFit = async (width, height, expectSingleColumn, expectNoBodyScroll) => {
+      await page.setViewport({ width, height });
+      await new Promise((r) => setTimeout(r, 80));
+      const m = await page.evaluate(() => {
+        const dialog = document.getElementById("start-overlay");
+        const header = dialog.querySelector(".overlay-header");
+        const body = dialog.querySelector(".overlay-body");
+        const footer = dialog.querySelector(".overlay-footer");
+        const closeBtn = document.getElementById("overlay-close");
+        const okBtn = document.getElementById("overlay-ok");
+        const kofi = dialog.querySelector(".kofi-link");
+        const codeInput = document.getElementById("control-code");
+        const connectBtn = document.getElementById("control-connect");
+        const openBtn = document.getElementById("control-open");
+        const cols = Array.from(dialog.querySelectorAll(".overlay-col")).map((c) =>
+          c.getBoundingClientRect()
+        );
+        const r = (el) => {
+          const b = el.getBoundingClientRect();
+          return { top: b.top, right: b.right, bottom: b.bottom, left: b.left, width: b.width, height: b.height };
+        };
+        return {
+          dialog: r(dialog),
+          header: r(header),
+          footer: r(footer),
+          closeBtn: r(closeBtn),
+          okBtn: r(okBtn),
+          kofi: r(kofi),
+          codeInput: r(codeInput),
+          connectBtn: r(connectBtn),
+          openBtn: r(openBtn),
+          cols: cols.map((b) => ({ top: b.top, bottom: b.bottom, left: b.left, right: b.right })),
+          bodyScrollHeight: body.scrollHeight,
+          bodyClientHeight: body.clientHeight,
+          dialogScrollWidth: dialog.scrollWidth,
+          dialogClientWidth: dialog.clientWidth,
+          docScrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      const label = `${width}x${height}`;
+      if (m.dialog.top < 0 || m.dialog.bottom > height + 0.5) {
+        throw new Error(`overlay vertically clipped at ${label}: ${JSON.stringify(m.dialog)}`);
+      }
+      if (m.dialog.left < 0 || m.dialog.right > width + 0.5) {
+        throw new Error(`overlay horizontally clipped at ${label}: ${JSON.stringify(m.dialog)}`);
+      }
+      if (m.header.top < 0 || m.closeBtn.top < 0 || m.closeBtn.right > width + 0.5) {
+        throw new Error(`overlay header/close clipped at ${label}: ${JSON.stringify({ header: m.header, closeBtn: m.closeBtn })}`);
+      }
+      if (m.footer.bottom > height + 0.5 || m.okBtn.bottom > height + 0.5 || m.kofi.bottom > height + 0.5) {
+        throw new Error(`overlay footer actions clipped at ${label}: ${JSON.stringify({ footer: m.footer, okBtn: m.okBtn, kofi: m.kofi })}`);
+      }
+      if (m.docScrollWidth > width + 1 || m.dialogScrollWidth > m.dialogClientWidth + 1) {
+        throw new Error(
+          `overlay horizontal overflow at ${label}: doc=${m.docScrollWidth}/${width} dialog=${m.dialogScrollWidth}/${m.dialogClientWidth}`
+        );
+      }
+      if (expectNoBodyScroll) {
+        if (m.bodyScrollHeight > m.bodyClientHeight + 1) {
+          throw new Error(
+            `overlay body unexpectedly requires scrolling at ${label}: scrollHeight=${m.bodyScrollHeight} clientHeight=${m.bodyClientHeight}`
+          );
+        }
+        if (
+          m.codeInput.bottom > height + 0.5 ||
+          m.connectBtn.bottom > height + 0.5 ||
+          m.openBtn.bottom > height + 0.5
+        ) {
+          throw new Error(
+            `control panel actions pushed below fold at ${label}: ${JSON.stringify({ codeInput: m.codeInput, connectBtn: m.connectBtn, openBtn: m.openBtn })}`
+          );
+        }
+      }
+      if (expectSingleColumn && m.cols.length >= 2) {
+        if (m.cols[1].top < m.cols[0].bottom - 1) {
+          throw new Error(`expected single-column stack at ${label}: ${JSON.stringify(m.cols)}`);
+        }
+      } else if (!expectSingleColumn && m.cols.length >= 2) {
+        if (m.cols[1].left < m.cols[0].right - 1) {
+          throw new Error(`expected 2-column grid at ${label}: ${JSON.stringify(m.cols)}`);
+        }
+      }
+      console.log(
+        `[overlay] ${label} fit verified (dialog ${Math.round(m.dialog.width)}x${Math.round(m.dialog.height)}, body ${m.bodyScrollHeight}/${m.bodyClientHeight})`
+      );
+    };
+
+    await measureOverlayFit(1280, 800, false, true);
+    await measureOverlayFit(1280, 720, false, true);
+    await measureOverlayFit(390, 844, true, false);
+    await page.setViewport({ width: 1280, height: 800 });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const box = await page.$eval("#app-canvas", (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     });
 
-    if (overlayInitiallyHidden !== "hidden")
-      throw new Error("instrument did not start with the help overlay hidden");
+    const engineStarted = logs.some((l) => l.includes("[engine] voices="));
+    if (engineStarted) {
+      await page.waitForFunction(
+        "window.__geno && window.__geno.control_ready && window.__geno.control_ready() === true",
+        { timeout: 10000 }
+      );
+      const beforeDismiss = await page.evaluate(() =>
+        JSON.parse(window.__geno.control_get_state())
+      );
+      if (beforeDismiss.paused !== true) {
+        throw new Error(`expected engine paused before dismissing initial overlay, got ${JSON.stringify(beforeDismiss)}`);
+      }
+    }
 
-    await page.mouse.click(box.x, box.y);
-    await new Promise((r) => setTimeout(r, 400));
+    // Dismiss initial overlay -> starts playback immediately (no tap-to-start prompt)
+    await page.click("#overlay-ok");
+    await new Promise((r) => setTimeout(r, 250));
 
-    const displayStartRemoved = await page.$("#display-start");
-    if (displayStartRemoved)
-      throw new Error("tap-to-start overlay did not hide");
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("initial overlay did not close after clicking primary start button");
+    }
+    if (await page.$("#display-start")) {
+      throw new Error("unexpected #display-start prompt appeared after dismissing overlay");
+    }
+    if (engineStarted) {
+      const afterDismiss = await page.evaluate(() =>
+        JSON.parse(window.__geno.control_get_state())
+      );
+      if (afterDismiss.paused !== false) {
+        throw new Error(`expected engine playing immediately after dismissing initial overlay, got ${JSON.stringify(afterDismiss)}`);
+      }
+    }
 
-    // Help overlay should still be available with 'H'
-    const overlayInitially = await page.$("#start-overlay");
-    if (!overlayInitially) throw new Error("start overlay not found");
+    const assertStillPlaying = async (stepLabel) => {
+      if (!engineStarted) return;
+      const st = await page.evaluate(() => JSON.parse(window.__geno.control_get_state()));
+      if (st.paused !== false) {
+        throw new Error(`expected playback to continue after ${stepLabel}, got paused=${st.paused}`);
+      }
+    };
 
+    // Reopen with H -> dismiss with close button
     await page.keyboard.press("KeyH");
-    await new Promise((r) => setTimeout(r, 200));
-
-    const overlayShownAfterH = await page.evaluate(() => {
-      const el = document.getElementById("start-overlay");
-      if (!el) return "missing";
-      const style = el.getAttribute("style") || "";
-      const byStyle = /display:\s*none/.test(style);
-      const byClass = el.classList.contains("hidden");
-      return byStyle || byClass ? "hidden" : "visible";
-    });
-
-    if (overlayShownAfterH !== "visible")
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
       throw new Error("start overlay did not show after H");
-
-    // Click close to hide
+    }
     await page.click("#overlay-close");
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after close button");
+    }
+    await assertStillPlaying("close button");
 
-    const overlayHidden = await page.evaluate(() => {
-      const el = document.getElementById("start-overlay");
-      if (!el) return "missing";
-      const style = el.getAttribute("style") || "";
-      const byStyle = /display:\s*none/.test(style);
-      const byClass = el.classList.contains("hidden");
-      return byStyle || byClass ? "hidden" : "visible";
-    });
-
-    if (overlayHidden !== "hidden")
-      throw new Error("start overlay did not hide after close");
-
-    // Press H to show again
+    // Reopen with H -> dismiss with Escape
     await page.keyboard.press("KeyH");
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("start overlay did not show after second H");
+    }
+    await page.keyboard.press("Escape");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after Escape");
+    }
+    await assertStillPlaying("Escape");
 
-    const overlayShown = await page.evaluate(() => {
-      const el = document.getElementById("start-overlay");
-      if (!el) return "missing";
-      const style = el.getAttribute("style") || "";
-      const byStyle = /display:\s*none/.test(style);
-      const byClass = el.classList.contains("hidden");
-      return byStyle || byClass ? "hidden" : "visible";
-    });
+    // Reopen with H -> dismiss by clicking backdrop (light-dismiss)
+    await page.keyboard.press("KeyH");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("start overlay did not show before backdrop test");
+    }
+    await page.mouse.click(8, 8);
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after clicking backdrop");
+    }
+    await assertStillPlaying("backdrop click");
 
-    if (overlayShown !== "visible")
-      throw new Error("start overlay did not show after H");
+    // Reopen with H -> dismiss with Space (must NOT pause playback)
+    await page.keyboard.press("KeyH");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("start overlay did not show before Space dismiss test");
+    }
+    await page.keyboard.press("Space");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after pressing Space");
+    }
+    await assertStillPlaying("Space dismiss");
 
-    // Close again so canvas pointer handlers receive the interaction tests
+    // Reopen with H -> dismiss with Enter (must NOT toggle fullscreen)
+    await page.keyboard.press("KeyH");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("start overlay did not show before Enter dismiss test");
+    }
+    await page.keyboard.press("Enter");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after pressing Enter");
+    }
+    await assertStillPlaying("Enter dismiss");
+
+    // Reopen with H -> dismiss with primary button
+    await page.keyboard.press("KeyH");
+    await new Promise((r) => setTimeout(r, 150));
+    if ((await isOverlayVisible()) !== "visible") {
+      throw new Error("start overlay did not show before primary button dismiss test");
+    }
     await page.click("#overlay-ok");
     await new Promise((r) => setTimeout(r, 150));
-
-    // Engine-dependent checks (only if engine handlers are bound)
-    const engineStarted = logs.some((l) => l.includes("[engine] voices="));
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("start overlay did not hide after primary button click");
+    }
+    await assertStillPlaying("primary button");
 
     if (engineStarted) {
       // Reseed all
@@ -661,6 +813,15 @@ async function runPass(mode, targetUrl) {
         );
       }
       console.log("[gpu] verified ?profile=1 HUD:\n" + hudInfo.text);
+    }
+
+    // Verify ?display=1 suppresses the initial modal overlay for kiosk/display use.
+    const displayUrl = new URL(targetUrl);
+    displayUrl.searchParams.set("display", "1");
+    await gotoWithRetry(page, displayUrl.href);
+    await page.waitForSelector("#start-overlay", { timeout: 10000 });
+    if ((await isOverlayVisible()) !== "hidden") {
+      throw new Error("?display=1 should suppress the initial modal overlay");
     }
 
     // Basic assertions

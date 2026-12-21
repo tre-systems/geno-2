@@ -83,193 +83,252 @@
         display: block;
         touch-action: none;
       }
+      #start-overlay,
+      #start-overlay * {
+        box-sizing: border-box;
+      }
       #start-overlay {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        background: rgba(12, 10, 18, 0.42);
-        backdrop-filter: blur(10px) saturate(1.12);
-        z-index: 10;
-        padding: 20px;
-        overflow-y: auto;
-      }
-      #start-overlay::before {
-        content: "";
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        background:
-          radial-gradient(40% 60% at 80% 10%, rgba(126, 216, 224, 0.22), transparent 78%),
-          radial-gradient(55% 70% at 15% 95%, rgba(248, 173, 115, 0.24), transparent 80%),
-          repeating-linear-gradient(
-            -18deg,
-            rgba(255, 255, 255, 0.015) 0px,
-            rgba(255, 255, 255, 0.015) 1px,
-            transparent 1px,
-            transparent 13px
-          );
-      }
-      #start-content {
-        position: relative;
-        z-index: 1;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 14px;
-        text-align: center;
-        color: var(--text-main);
-        width: min(92vw, 860px);
-        margin: clamp(8px, 4vh, 34px) 0;
-      }
-      #start-keys {
-        position: relative;
+        margin: auto;
+        padding: 0;
+        width: min(calc(100vw - 24px), 920px);
+        max-width: none;
+        max-height: min(88dvh, 700px);
         color: var(--text-main);
         font:
-          13px/1.56 "Avenir Next",
+          12.5px/1.45 "Avenir Next",
           "Gill Sans Nova",
           "Trebuchet MS",
           sans-serif;
-        width: 100%;
-        max-width: 820px;
         background:
+          radial-gradient(280px 220px at 96% 0%, rgba(255, 198, 140, 0.16), transparent 72%),
+          radial-gradient(260px 200px at 4% 100%, rgba(131, 208, 213, 0.12), transparent 72%),
           linear-gradient(
             160deg,
-            rgba(30, 23, 38, 0.92),
-            rgba(42, 31, 46, 0.82) 46%,
-            rgba(24, 21, 34, 0.84)
-          ),
-          var(--panel-bg);
-        padding: 18px 20px;
+            rgba(30, 23, 38, 0.96),
+            rgba(38, 29, 44, 0.94) 48%,
+            rgba(22, 19, 32, 0.96)
+          );
         border: 1px solid var(--panel-border);
-        border-radius: 6px;
+        border-radius: 8px;
         box-shadow:
-          0 30px 52px rgba(0, 0, 0, 0.52),
-          inset 0 1px 0 rgba(255, 248, 236, 0.08),
-          inset 0 0 0 1px rgba(255, 210, 170, 0.16);
+          0 28px 60px rgba(0, 0, 0, 0.62),
+          inset 0 1px 0 rgba(255, 248, 236, 0.1),
+          inset 0 0 0 1px rgba(255, 210, 170, 0.12);
         text-align: left;
         overflow: hidden;
       }
-      #start-keys::after {
-        content: "";
-        position: absolute;
-        inset: -20% -25% auto auto;
-        width: 260px;
-        height: 260px;
-        border-radius: 50%;
-        background: radial-gradient(circle, rgba(255, 198, 140, 0.24), transparent 70%);
-        filter: blur(8px);
-        pointer-events: none;
+      #start-overlay[open] {
+        display: flex;
+        flex-direction: column;
       }
-      #start-keys h3 {
-        margin: 0 0 8px 0;
-        font-size: 11px;
+      #start-overlay:modal {
+        overscroll-behavior: contain;
+      }
+      #start-overlay::backdrop {
+        overflow: hidden;
+        overscroll-behavior: contain;
+        background:
+          radial-gradient(40% 60% at 80% 10%, rgba(126, 216, 224, 0.2), transparent 78%),
+          radial-gradient(55% 70% at 15% 95%, rgba(248, 173, 115, 0.22), transparent 80%),
+          repeating-linear-gradient(
+            -18deg,
+            rgba(255, 255, 255, 0.014) 0px,
+            rgba(255, 255, 255, 0.014) 1px,
+            transparent 1px,
+            transparent 13px
+          ),
+          rgba(12, 10, 18, 0.56);
+        backdrop-filter: blur(10px) saturate(1.12);
+      }
+      .inline-form {
+        margin: 0;
+        display: inline-flex;
+      }
+      .overlay-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 13px 18px 11px;
+        border-bottom: 1px solid rgba(238, 190, 145, 0.18);
+        flex-shrink: 0;
+      }
+      .overlay-heading {
+        min-width: 0;
+      }
+      .title-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      #start-title {
+        margin: 0;
+        font:
+          800 18px/1.15 "Palatino Linotype",
+          "Book Antiqua",
+          "Georgia",
+          serif;
+        letter-spacing: 0.1em;
+        color: #f6e8d6;
+        text-transform: uppercase;
+      }
+      .title-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(139, 198, 206, 0.36);
+        background: rgba(24, 38, 46, 0.72);
+        color: #b7e2e7;
+        font:
+          600 10.5px/1.2 "IBM Plex Mono",
+          "SF Mono",
+          Menlo,
+          Consolas,
+          monospace;
+        letter-spacing: 0.04em;
+      }
+      .intro {
+        margin: 4px 0 0;
+        color: #d6c7b3;
+        font-size: 12.5px;
+        line-height: 1.38;
+      }
+      .overlay-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 13px 18px;
+      }
+      .overlay-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+        gap: 14px 20px;
+        align-items: start;
+      }
+      .overlay-col {
+        display: grid;
+        gap: 12px;
+        min-width: 0;
+      }
+      .overlay-section {
+        min-width: 0;
+      }
+      #start-overlay h2 {
+        margin: 0 0 7px;
+        font-size: 10.5px;
         font-weight: 760;
         color: #f1cfab;
         letter-spacing: 0.12em;
         text-transform: uppercase;
       }
-      #start-title {
-        font:
-          800 20px/1.2 "Palatino Linotype",
-          "Book Antiqua",
-          "Georgia",
-          sans-serif;
-        letter-spacing: 0.10em;
-        color: #f6e8d6;
-        text-transform: uppercase;
-      }
-      #start-keys .grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 10px 18px;
-      }
-      #start-keys ul {
+      .help-list {
         list-style: none;
-        margin: 6px 0 10px 0;
-        padding: 0;
-        color: var(--text-soft);
-        font-family: "IBM Plex Mono", "SF Mono", Menlo, Consolas, monospace;
-        font-size: 12px;
-      }
-      #start-keys li {
-        margin: 4px 0;
-      }
-      #start-keys .intro {
-        margin: 6px 0 2px 0;
-        color: #e8d6c1;
-        font:
-          500 14px/1.45 "Avenir Next",
-          "Gill Sans Nova",
-          "Trebuchet MS",
-          sans-serif;
-      }
-      #start-keys .intro-note {
-        margin: 0 0 12px 0;
-        color: #c9baa2;
-        font:
-          12px/1.5 "IBM Plex Mono",
-          "SF Mono",
-          Menlo,
-          Consolas,
-          monospace;
-      }
-      #start-keys .help-list {
-        display: grid;
-        gap: 6px;
-      }
-      #start-keys .help-row {
-        display: grid;
-        grid-template-columns: auto 1fr;
-        gap: 10px;
-        align-items: start;
         margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 5px;
       }
-      #start-keys .help-bindings {
+      .help-row {
+        display: grid;
+        grid-template-columns: 98px minmax(0, 1fr);
+        gap: 10px;
+        align-items: baseline;
+      }
+      .help-bindings {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        gap: 4px;
+      }
+      .help-desc {
+        color: #dbcdb7;
+        font-size: 12px;
+        line-height: 1.35;
+        min-width: 0;
+      }
+      .mode-grid {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px 10px;
+      }
+      .mode-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        color: #dbcdb7;
+        font-size: 12px;
+        line-height: 1.3;
+      }
+      .tuning-row {
+        list-style: none;
+        margin: 6px 0 0;
+        padding: 6px 0 0;
+        border-top: 1px solid rgba(238, 190, 145, 0.14);
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 6px;
       }
-      #start-keys .help-desc {
-        color: #dbcdb7;
-        font:
-          500 12px/1.45 "Avenir Next",
-          "Gill Sans Nova",
-          "Trebuchet MS",
-          sans-serif;
+      .subpanel {
+        padding: 9px 11px;
+        border: 1px solid rgba(238, 190, 145, 0.18);
+        border-radius: 6px;
+        background: rgba(16, 13, 24, 0.48);
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+      }
+      .subpanel h2 {
+        margin: 0;
+      }
+      .subpanel-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
       }
       .kbd {
         display: inline-block;
-        padding: 1px 7px;
+        padding: 1px 6px;
         border-radius: 3px;
-        border: 1px solid rgba(239, 185, 132, 0.44);
+        border: 1px solid rgba(239, 185, 132, 0.42);
         background:
           linear-gradient(180deg, rgba(55, 39, 58, 0.88), rgba(33, 25, 40, 0.86));
         color: #f4e7d6;
         font-family: "IBM Plex Mono", "SF Mono", Menlo, Consolas, monospace;
-        font-size: 12px;
+        font-size: 11px;
+        line-height: 1.35;
+        white-space: nowrap;
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
       }
       #overlay-ok,
-      #overlay-close {
+      #overlay-close,
+      #control-connect,
+      #control-open,
+      #xl3-connect {
         appearance: none;
-        border: 1px solid rgba(144, 213, 219, 0.5);
+        border: 1px solid rgba(144, 213, 219, 0.44);
         background:
-          linear-gradient(180deg, rgba(38, 50, 62, 0.96), rgba(21, 30, 39, 0.92));
+          linear-gradient(180deg, rgba(35, 48, 59, 0.96), rgba(19, 27, 36, 0.94));
         color: #e4f3f2;
         font:
-          650 13px "Avenir Next",
+          650 12px/1.2 "Avenir Next",
           "Gill Sans Nova",
           "Trebuchet MS",
           sans-serif;
-        padding: 8px 14px;
+        padding: 7px 11px;
         border-radius: 4px;
         cursor: pointer;
         box-shadow:
-          0 8px 18px rgba(0, 0, 0, 0.34),
-          inset 0 1px 0 rgba(255, 255, 255, 0.1);
+          0 6px 14px rgba(0, 0, 0, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08);
         transition:
           transform 140ms ease,
           border-color 140ms ease,
@@ -277,46 +336,70 @@
           filter 140ms ease;
       }
       #overlay-ok:hover,
-      #overlay-close:hover {
+      #overlay-close:hover,
+      #control-connect:hover,
+      #control-open:hover,
+      #xl3-connect:hover {
         border-color: rgba(173, 234, 239, 0.74);
         filter: brightness(1.08);
         transform: translateY(-1px);
       }
       #overlay-ok:active,
-      #overlay-close:active {
+      #overlay-close:active,
+      #control-connect:active,
+      #control-open:active,
+      #xl3-connect:active {
         transform: translateY(1px);
       }
+      #overlay-ok:focus-visible,
+      #overlay-close:focus-visible,
+      #control-connect:focus-visible,
+      #control-open:focus-visible,
+      #xl3-connect:focus-visible,
+      #control-code:focus-visible,
+      .kofi-link:focus-visible {
+        outline: 2px solid var(--accent-hot);
+        outline-offset: 2px;
+      }
+      #overlay-close {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+        line-height: 1;
+      }
       #overlay-ok {
-        border-color: rgba(244, 176, 120, 0.64);
+        padding: 9px 18px;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        border-color: rgba(244, 176, 120, 0.72);
         background:
-          linear-gradient(180deg, rgba(88, 48, 35, 0.94), rgba(49, 27, 20, 0.92));
-        color: #ffe0c0;
+          linear-gradient(180deg, rgba(102, 55, 38, 0.96), rgba(58, 31, 22, 0.96));
+        color: #ffe6cc;
       }
       #overlay-ok:hover {
-        border-color: rgba(255, 204, 156, 0.82);
+        border-color: rgba(255, 204, 156, 0.9);
       }
-      .help-footer {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-end;
-        gap: 16px;
-        margin-top: 12px;
-      }
-      #control-pairing {
-        display: grid;
-        gap: 6px;
-        justify-items: end;
-        min-width: min(100%, 330px);
-        text-align: right;
-      }
-      #control-pairing h3 {
-        margin: 0;
-      }
-      #control-status {
+      #control-status,
+      #xl3-status {
         margin: 0;
         color: #c9baa2;
         font:
-          12px/1.4 "IBM Plex Mono",
+          11px/1.38 "IBM Plex Mono",
+          "SF Mono",
+          Menlo,
+          Consolas,
+          monospace;
+      }
+      #xl3-map {
+        margin: 0;
+        color: #b4a58f;
+        font:
+          10.5px/1.38 "IBM Plex Mono",
           "SF Mono",
           Menlo,
           Consolas,
@@ -325,19 +408,21 @@
       .control-pair-row {
         display: flex;
         flex-wrap: wrap;
-        justify-content: flex-end;
-        gap: 7px;
+        align-items: center;
+        gap: 6px;
       }
       #control-code {
-        width: 104px;
+        flex: 1 1 84px;
+        min-width: 78px;
+        max-width: 118px;
         appearance: none;
         border: 1px solid rgba(239, 185, 132, 0.44);
         border-radius: 4px;
-        background: rgba(18, 14, 24, 0.84);
+        background: rgba(18, 14, 24, 0.88);
         color: #f4e7d6;
-        padding: 8px 10px;
+        padding: 6px 8px;
         font:
-          650 14px "IBM Plex Mono",
+          650 13px/1.2 "IBM Plex Mono",
           "SF Mono",
           Menlo,
           Consolas,
@@ -348,116 +433,82 @@
         color: rgba(201, 186, 162, 0.64);
         letter-spacing: 0;
       }
-      #control-connect,
-      #control-open,
-      #xl3-connect {
-        appearance: none;
-        border: 1px solid rgba(144, 213, 219, 0.42);
-        background:
-          linear-gradient(180deg, rgba(33, 45, 55, 0.96), rgba(18, 25, 33, 0.92));
-        color: #e4f3f2;
-        font:
-          650 12px "Avenir Next",
-          "Gill Sans Nova",
-          "Trebuchet MS",
-          sans-serif;
-        padding: 8px 10px;
-        border-radius: 4px;
-        cursor: pointer;
-      }
-      #xl3-hardware {
-        display: grid;
-        gap: 6px;
-        margin-top: 10px;
-        padding-top: 10px;
-        border-top: 1px solid rgba(238, 190, 145, 0.18);
-      }
-      #xl3-hardware .xl3-row {
+      .overlay-footer {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        gap: 12px;
+        padding: 10px 18px;
+        border-top: 1px solid rgba(238, 190, 145, 0.18);
+        background: rgba(14, 11, 20, 0.56);
+        flex-shrink: 0;
       }
-      #xl3-status {
+      .kofi-link {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 4px;
+        flex-shrink: 0;
+      }
+      .kofi-link img {
+        display: block;
+        border: 0;
+        height: 26px;
+        width: auto;
+        opacity: 0.9;
+      }
+      .kofi-link:hover img {
+        opacity: 1;
+      }
+      #overlay-footer-hint {
         margin: 0;
-        color: #c9baa2;
+        color: #bfb09a;
         font:
-          12px/1.4 "IBM Plex Mono",
+          11px/1.35 "IBM Plex Mono",
           "SF Mono",
           Menlo,
           Consolas,
           monospace;
-      }
-      #xl3-map {
-        margin: 0;
-        color: #b7a892;
-        font:
-          11px/1.45 "IBM Plex Mono",
-          "SF Mono",
-          Menlo,
-          Consolas,
-          monospace;
+        text-align: center;
       }
       #audio-error,
       #no-webgpu {
         border: 1px solid rgba(186, 134, 132, 0.4);
         box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
       }
-      #start-overlay.hidden {
-        display: none !important;
+      @media (max-width: 820px) {
+        .overlay-grid {
+          grid-template-columns: 1fr;
+          gap: 12px;
+        }
+        #overlay-footer-hint {
+          display: none;
+        }
       }
-      @media (max-width: 800px) {
+      @media (max-width: 520px) {
         #start-overlay {
-          padding: 12px;
+          width: calc(100vw - 16px);
+          max-height: 90dvh;
+          border-radius: 7px;
         }
-        #start-keys {
-          padding: 14px;
-          border-radius: 6px;
+        .overlay-header {
+          padding: 11px 14px 9px;
         }
-        #start-keys .grid {
-          grid-template-columns: 1fr;
-          gap: 6px 0;
+        .overlay-body {
+          padding: 11px 14px;
         }
-        #start-keys .help-row {
-          grid-template-columns: 1fr;
-          gap: 4px;
+        .overlay-footer {
+          padding: 9px 14px;
         }
-        .help-footer {
-          align-items: stretch;
-          flex-direction: column;
+        #start-title {
+          font-size: 16px;
         }
-        #control-pairing {
-          justify-items: stretch;
-          text-align: left;
-          min-width: 0;
-        }
-        .control-pair-row {
-          justify-content: flex-start;
+        .help-row {
+          grid-template-columns: 98px minmax(0, 1fr);
+          gap: 8px;
         }
         #control-code {
-          flex: 1;
-          min-width: 112px;
+          max-width: none;
         }
-      }
-      @media (min-height: 780px) {
-        #start-overlay {
-          align-items: center;
-        }
-      }
-      #display-start {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 8;
-        color: #f3e8d8;
-        font: 600 18px/1 system-ui;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        background: rgba(12, 10, 18, 0.5);
-        cursor: pointer;
       }
       #profile-hud {
         position: fixed;
@@ -494,93 +545,84 @@
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   </head>
   <body>
-    <div id="start-overlay">
-      <div id="start-content">
-        <div id="start-keys">
-          <div
-            style="
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              margin-bottom: 6px;
-            "
-          >
-            <div id="start-title">Geno-2 // Lattice</div>
-            <div>
-              <button id="overlay-close" aria-label="Close">×</button>
-            </div>
+    <dialog id="start-overlay" closedby="any" aria-labelledby="start-title">
+      <header class="overlay-header">
+        <div class="overlay-heading">
+          <div class="title-row">
+            <h1 id="start-title">Geno-2 // Lattice</h1>
+            <span class="title-pill">D Dorian</span>
           </div>
           <p class="intro">
-            A geometric pulse instrument built for sharp rhythmic textures and faceted light.
+            A geometric pulse instrument for polymetric rhythm and faceted light.
           </p>
-          <p class="intro-note">
-            Starts in D Dorian. Press <span class="kbd">H</span> to hide or reopen this panel.
-          </p>
-          <div class="grid">
-            <div>
-              <h3>Keys</h3>
+        </div>
+        <form method="dialog" class="inline-form">
+          <button id="overlay-close" type="submit" value="close" aria-label="Close">×</button>
+        </form>
+      </header>
+
+      <div class="overlay-body">
+        <div class="overlay-grid">
+          <div class="overlay-col">
+            <section class="overlay-section">
+              <h2>Pointer &amp; Touch</h2>
+              <ul class="help-list">
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Hover</span></span>
+                  <span class="help-desc">Tilt master filter (Y) &amp; stereo field (X)</span>
+                </li>
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Click</span></span>
+                  <span class="help-desc">Scale-locked pluck + strummed flare chord</span>
+                </li>
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Hold + Drag</span></span>
+                  <span class="help-desc">Play live cursor voice &amp; ribbon (X pitch, Y filter)</span>
+                </li>
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Release</span></span>
+                  <span class="help-desc">Drop carve to lock new root/mode &amp; cascade chord</span>
+                </li>
+                <li class="help-row">
+                  <span class="help-bindings"><span class="kbd">Wheel</span></span>
+                  <span class="help-desc">Sweep Tone (hold <span class="kbd">Shift</span> for BPM)</span>
+                </li>
+              </ul>
+            </section>
+
+            <section class="overlay-section">
+              <h2>Keyboard</h2>
               <ul class="help-list">
                 <li class="help-row">
                   <span class="help-bindings"><span class="kbd">A..G</span></span>
                   <span class="help-desc">Set root note</span>
                 </li>
                 <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">1..7</span></span>
-                  <span class="help-desc">Set diatonic mode</span>
-                </li>
-                <li class="help-row">
                   <span class="help-bindings">
-                    <span class="kbd">8</span><span class="kbd">9</span
-                    ><span class="kbd">0</span>
+                    <span class="kbd">R</span><span class="kbd">T</span>
                   </span>
-                  <span class="help-desc">Select 19/24/31-TET pentatonic</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">P</span></span>
-                  <span class="help-desc">Reset to C Major Pentatonic preset</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">R</span></span>
-                  <span class="help-desc">Generate a new sequence</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">T</span></span>
-                  <span class="help-desc">Randomize root + mode</span>
+                  <span class="help-desc">Reseed sequence · Random root + mode</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings"><span class="kbd">Space</span></span>
                   <span class="help-desc">Pause or resume playback</span>
                 </li>
                 <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">Hover</span></span>
-                  <span class="help-desc">Tilt master filter (Y) and stereo field (X)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">Click</span></span>
-                  <span class="help-desc">Instant scale-locked pluck + strummed flare chord</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">Hold + Drag</span></span>
-                  <span class="help-desc">Play live cursor voice &amp; ribbon (X pitch, Y resonant filter)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">Wheel</span></span>
-                  <span class="help-desc">Sweep Tone (hold Shift for BPM)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">Release</span></span>
-                  <span class="help-desc">Drop carve to lock new root/mode and cascade chord</span>
+                  <span class="help-bindings"><span class="kbd">M</span></span>
+                  <span class="help-desc">Mute or unmute master output</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings">
-                    <span class="kbd">,</span><span class="kbd">.</span
-                    ><span class="kbd">Shift</span>
+                    <span class="kbd">←</span><span class="kbd">→</span>
+                    <span class="kbd">↑</span><span class="kbd">↓</span>
                   </span>
-                  <span class="help-desc">Detune ±50¢ (Shift for ±10¢)</span>
+                  <span class="help-desc">Tempo (←/→) · Master volume (↑/↓)</span>
                 </li>
                 <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">/</span></span>
-                  <span class="help-desc">Reset detune to 0¢</span>
+                  <span class="help-bindings">
+                    <span class="kbd">,</span><span class="kbd">.</span><span class="kbd">/</span>
+                  </span>
+                  <span class="help-desc">Detune ±50¢ (Shift ±10¢) · Reset 0¢</span>
                 </li>
                 <li class="help-row">
                   <span class="help-bindings">
@@ -589,99 +631,46 @@
                   <span class="help-desc">Enter or exit fullscreen</span>
                 </li>
                 <li class="help-row">
-                  <span class="help-bindings">
-                    <span class="kbd">←</span><span class="kbd">→</span
-                    ><span class="kbd">↑</span><span class="kbd">↓</span>
-                  </span>
-                  <span class="help-desc">Tempo (←/→) and master volume (↑/↓)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">M</span></span>
-                  <span class="help-desc">Mute or unmute master output</span>
-                </li>
-                <li class="help-row">
                   <span class="help-bindings"><span class="kbd">H</span></span>
-                  <span class="help-desc">Toggle this help panel</span>
+                  <span class="help-desc">Toggle this controls panel</span>
                 </li>
               </ul>
-            </div>
-            <div>
-              <h3>Modes (1..7)</h3>
-              <ul class="help-list">
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">1</span></span>
-                  <span class="help-desc">Ionian (major)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">2</span></span>
-                  <span class="help-desc">Dorian</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">3</span></span>
-                  <span class="help-desc">Phrygian</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">4</span></span>
-                  <span class="help-desc">Lydian</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">5</span></span>
-                  <span class="help-desc">Mixolydian</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">6</span></span>
-                  <span class="help-desc">Aeolian (natural minor)</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">7</span></span>
-                  <span class="help-desc">Locrian</span>
-                </li>
-              </ul>
-              <h3 style="margin-top: 10px">Tunings (8,9,0)</h3>
-              <ul class="help-list">
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">8</span></span>
-                  <span class="help-desc">19-TET pentatonic</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">9</span></span>
-                  <span class="help-desc">24-TET pentatonic</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">0</span></span>
-                  <span class="help-desc">31-TET pentatonic</span>
-                </li>
-                <li class="help-row">
-                  <span class="help-bindings"><span class="kbd">P</span></span>
-                  <span class="help-desc">C Major Pentatonic preset</span>
-                </li>
-              </ul>
-            </div>
+            </section>
           </div>
-          <div id="xl3-hardware">
-            <div class="xl3-row">
-              <h3>Launch Control XL 3</h3>
-              <button id="xl3-connect" type="button">Connect XL3</button>
-            </div>
-            <p id="xl3-status">Not connected (Chrome/Edge Web MIDI · DAW Control or Mode 16).</p>
-            <p id="xl3-map">
-              Faders: Bass · Mid · Bell · Pad · Sub · Delay · Reverb · Master &nbsp;|&nbsp;
-              Row 1: Tone · Res · Density · BPM · Detune · Drive · Shimmer · Air &nbsp;|&nbsp;
-              Row 2: FB · Root · Mode · Field X/Y · Voice Pans &nbsp;|&nbsp;
-              Buttons: Mutes · Flare · Reseed · Rand · Modes 1–7 · Play
-            </p>
-          </div>
-          <div class="help-footer">
-            <a href="https://ko-fi.com/N4N31DPNUS" target="_blank" rel="noopener noreferrer"
-              ><img
-                height="28"
-                style="border: 0px; height: 28px; opacity: 0.9"
-                src="https://storage.ko-fi.com/cdn/kofi2.png?v=6"
-                border="0"
-                alt="Buy Me a Coffee at ko-fi.com"
-            /></a>
-            <div id="control-pairing">
-              <h3>Control Panel</h3>
+
+          <div class="overlay-col">
+            <section class="overlay-section">
+              <h2>Modes (1..7) &amp; Tunings</h2>
+              <ul class="mode-grid">
+                <li class="mode-item"><span class="kbd">1</span><span>Ionian (major)</span></li>
+                <li class="mode-item"><span class="kbd">5</span><span>Mixolydian</span></li>
+                <li class="mode-item"><span class="kbd">2</span><span>Dorian</span></li>
+                <li class="mode-item"><span class="kbd">6</span><span>Aeolian (minor)</span></li>
+                <li class="mode-item"><span class="kbd">3</span><span>Phrygian</span></li>
+                <li class="mode-item"><span class="kbd">7</span><span>Locrian</span></li>
+                <li class="mode-item"><span class="kbd">4</span><span>Lydian</span></li>
+                <li class="mode-item"><span class="kbd">P</span><span>C Maj Pentatonic</span></li>
+              </ul>
+              <ul class="tuning-row">
+                <li class="mode-item"><span class="kbd">8</span><span>19-TET</span></li>
+                <li class="mode-item"><span class="kbd">9</span><span>24-TET</span></li>
+                <li class="mode-item"><span class="kbd">0</span><span>31-TET</span></li>
+              </ul>
+            </section>
+
+            <section id="xl3-hardware" class="subpanel">
+              <div class="subpanel-head">
+                <h2>Launch Control XL 3</h2>
+                <button id="xl3-connect" type="button">Connect XL3</button>
+              </div>
+              <p id="xl3-status">Not connected (Chrome/Edge Web MIDI · DAW Control or Mode 16).</p>
+              <p id="xl3-map">
+                Faders: Voices · FX · Master | Row 1: Tone · Res · Density · BPM · Detune · Drive · Shimmer · Air | Row 2: FB · Root · Mode · Field · Pans | Buttons: Mutes · Flare · Reseed · Modes · Play
+              </p>
+            </section>
+
+            <section id="control-pairing" class="subpanel">
+              <h2>Control Panel</h2>
               <p id="control-status">Local controls active. Enter panel code to link.</p>
               <div class="control-pair-row">
                 <input
@@ -696,12 +685,28 @@
                 <button id="control-connect" type="button">Connect</button>
                 <button id="control-open" type="button">Open Panel</button>
               </div>
-            </div>
-            <button id="overlay-ok" type="button">OK</button>
+            </section>
           </div>
         </div>
       </div>
-    </div>
+
+      <footer class="overlay-footer">
+        <a
+          class="kofi-link"
+          href="https://ko-fi.com/N4N31DPNUS"
+          target="_blank"
+          rel="noopener noreferrer"
+          ><img
+            height="26"
+            src="https://storage.ko-fi.com/cdn/kofi2.png?v=6"
+            alt="Buy Me a Coffee at ko-fi.com"
+        /></a>
+        <p id="overlay-footer-hint">Dismiss or press Enter / Space / Esc to start audio.</p>
+        <form method="dialog" class="inline-form">
+          <button id="overlay-ok" type="submit" value="start" autofocus>Start Playing</button>
+        </form>
+      </footer>
+    </dialog>
     <canvas id="app-canvas" width="1280" height="720"></canvas>
     <div
       id="hint-overlay"
@@ -747,6 +752,11 @@
     <script type="module">
       import { version as versionTag } from "env";
       const v = versionTag || Date.now();
+      const params = new URLSearchParams(location.search);
+      const suppressInitialOverlay =
+        params.get("display") === "1" || params.get("display") === "true";
+      const overlayController = setupOverlay({ suppressInitial: suppressInitialOverlay });
+
       console.log("[index] dynamic import cache-bust tag:", v);
       if (!("gpu" in navigator)) {
         const el = document.getElementById("no-webgpu");
@@ -760,12 +770,11 @@
         // Version the wasm URL too so each deploy's wasm can be cached immutably (see worker.js).
         return m.default({ module_or_path: `./pkg/app_web_bg.wasm?v=${v}` }).then(() => {
           window.__geno = m;
-          const params = new URLSearchParams(location.search);
           const mode = params.get("mode");
-          setupLocalControl(m);
-          setupSurface(m);
+          overlayController.attachEngine(m);
+          setupLocalControl(m, overlayController);
           setupProfileHud(m, params);
-          setupXL3(m, v);
+          setupXL3(m, v, overlayController);
           if (mode === "broadcast") {
             console.warn("[index] broadcast mode is no longer part of the performance flow; use / plus /control");
           }
@@ -795,7 +804,7 @@
       // Same-origin control panel bridge. /control can run in a separate tab,
       // window, or iPad split-view; settings mutate the live engine without
       // adding visible controls to the performance canvas.
-      function setupLocalControl(m) {
+      function setupLocalControl(m, overlayController) {
         const channelName = "geno-2-control";
         const channel = "BroadcastChannel" in window ? new BroadcastChannel(channelName) : null;
         const tabId = Math.random().toString(36).slice(2);
@@ -906,6 +915,8 @@
             postState();
           } else if (msg.t === "start") {
             if (m.control_start) m.control_start();
+            overlayController.markStarted();
+            if (overlayController.isOpen()) overlayController.close();
             postState();
           } else if (msg.t === "request_state") {
             postState();
@@ -931,43 +942,182 @@
         setInterval(postState, 1000);
       }
 
-      // Clean instrument surface by default; the help panel remains available
-      // via H so pairing can happen without controls appearing on the canvas.
-      function setupSurface(m) {
-        const hideHelpOverlay = () => {
-          const el = document.getElementById("start-overlay");
-          if (!el) return;
-          el.classList.add("hidden");
-          el.setAttribute("style", "display:none");
+      // Show the controls/intro modal on initial load (unless ?display=1) and
+      // unlock AudioContext + start playback directly when dismissed.
+      function setupOverlay({ suppressInitial }) {
+        const dialog = document.getElementById("start-overlay");
+        const okBtn = document.getElementById("overlay-ok");
+        const footerHint = document.getElementById("overlay-footer-hint");
+        let engineModule = null;
+        let hasStarted = false;
+        let dismissHandled = false;
+
+        const updateActionCopy = () => {
+          if (!okBtn) return;
+          if (!hasStarted) {
+            okBtn.textContent = "Start Playing";
+          } else {
+            let isPaused = false;
+            if (engineModule && engineModule.control_ready && engineModule.control_ready()) {
+              try {
+                isPaused = !!JSON.parse(engineModule.control_get_state()).paused;
+              } catch {}
+            }
+            okBtn.textContent = isPaused ? "Resume Playing" : "Continue";
+          }
+          if (footerHint) {
+            footerHint.textContent = hasStarted
+              ? "Press H anytime to toggle this panel."
+              : "Dismiss or press Enter / Space / Esc to start audio.";
+          }
         };
-        for (const id of ["overlay-ok", "overlay-close"]) {
-          const button = document.getElementById(id);
-          if (!button) continue;
-          button.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            if (m.control_start) m.control_start();
-            hideHelpOverlay();
+
+        const unlockAndStart = (forceStart = false) => {
+          const shouldStart = !hasStarted || forceStart;
+          if (!hasStarted) {
+            hasStarted = true;
+            if (dialog) dialog.dataset.dismissed = "true";
+          }
+          if (shouldStart && engineModule && engineModule.control_start) {
+            engineModule.control_start();
+          }
+          updateActionCopy();
+        };
+
+        const open = () => {
+          if (!dialog || dialog.open || !dialog.isConnected) return;
+          dismissHandled = false;
+          updateActionCopy();
+          dialog.showModal();
+        };
+
+        const close = (returnValue = "") => {
+          if (!dialog || !dialog.open) return;
+          dialog.close(returnValue);
+        };
+
+        if (dialog) {
+          const observer = new MutationObserver(() => {
+            if (dialog.open) {
+              dismissHandled = false;
+              updateActionCopy();
+            }
           });
+          observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+
+          dialog.addEventListener("submit", (ev) => {
+            dismissHandled = true;
+            const submitter = ev.submitter;
+            unlockAndStart(!!(submitter && submitter.id === "overlay-ok"));
+          });
+
+          dialog.addEventListener("cancel", () => {
+            if (dismissHandled) return;
+            dismissHandled = true;
+            unlockAndStart(false);
+          });
+
+          dialog.addEventListener("close", () => {
+            const returnValue = dialog.returnValue;
+            dialog.returnValue = "";
+            if (dismissHandled) return;
+            dismissHandled = true;
+            unlockAndStart(returnValue === "start");
+          });
+
+          dialog.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") {
+              ev.stopPropagation();
+              if (!dismissHandled) {
+                dismissHandled = true;
+                unlockAndStart(false);
+              }
+              return;
+            }
+            if (ev.key !== "Enter" && ev.key !== " ") return;
+            const target = ev.target;
+            if (target instanceof Element && target.closest("a, input, select, textarea, button")) {
+              if (target.closest("#overlay-ok")) {
+                unlockAndStart(true);
+              } else if (target.closest("#overlay-close")) {
+                unlockAndStart(false);
+              }
+              return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            dismissHandled = true;
+            unlockAndStart(true);
+            dialog.close("start");
+          });
+
+          // Light-dismiss backdrop support: native `closedby="any"` closes in
+          // Chrome/Edge/Firefox; Safari fallback checks press + release outside
+          // the dialog box. Both paths unlock audio synchronously on pointerup.
+          const supportsClosedBy = "closedBy" in HTMLDialogElement.prototype;
+          const isOutsideDialog = (ev) => {
+            const r = dialog.getBoundingClientRect();
+            return (
+              ev.clientX < r.left ||
+              ev.clientX > r.right ||
+              ev.clientY < r.top ||
+              ev.clientY > r.bottom
+            );
+          };
+          let pressedOutside = false;
+          dialog.addEventListener("pointerdown", (ev) => {
+            pressedOutside = dialog.open && isOutsideDialog(ev);
+          });
+          dialog.addEventListener("pointerup", (ev) => {
+            if (!dialog.open || !pressedOutside || !isOutsideDialog(ev)) {
+              pressedOutside = false;
+              return;
+            }
+            pressedOutside = false;
+            if (!dismissHandled) {
+              dismissHandled = true;
+              unlockAndStart(false);
+            }
+            if (!supportsClosedBy) {
+              dialog.close();
+            }
+          });
+
+          if (!suppressInitial) {
+            open();
+          } else {
+            const canvas = document.getElementById("app-canvas");
+            if (canvas) {
+              canvas.addEventListener("pointerdown", () => unlockAndStart(true), { once: true });
+            }
+          }
         }
 
-        const overlay = document.getElementById("start-overlay");
-        if (overlay) {
-          overlay.classList.add("hidden");
-          overlay.setAttribute("style", "display:none");
-        }
-
-        const startEl = document.createElement("div");
-        startEl.id = "display-start";
-        startEl.textContent = "tap to start";
-        document.body.appendChild(startEl);
-        startEl.addEventListener(
-          "pointerdown",
-          () => {
-            if (m.control_start) m.control_start();
-            startEl.remove();
+        return {
+          attachEngine(m) {
+            engineModule = m;
+            if (hasStarted) {
+              const flushStart = () => {
+                if (m.control_ready && m.control_ready()) {
+                  m.control_start();
+                } else {
+                  setTimeout(flushStart, 50);
+                }
+              };
+              flushStart();
+            }
           },
-          { once: true },
-        );
+          markStarted() {
+            hasStarted = true;
+            if (dialog) dialog.dataset.dismissed = "true";
+            updateActionCopy();
+          },
+          isOpen() {
+            return !!(dialog && dialog.open);
+          },
+          open,
+          close,
+        };
       }
 
       // Opt-in GPU/frame-time HUD (?profile=1 or ?profile=true). Stays absent
@@ -1035,7 +1185,7 @@
 
       // Novation Launch Control XL 3 Web MIDI integration (DAW Control + Mode 16 fallback).
       // Loaded from versioned ./xl3.mjs; zero impact on browsers without Web MIDI.
-      function setupXL3(m, version) {
+      function setupXL3(m, version, overlayController) {
         const btn = document.getElementById("xl3-connect");
         const statusEl = document.getElementById("xl3-status");
         if (!btn || !statusEl) return;
@@ -1084,8 +1234,7 @@
             return;
           }
           if (m.control_start) m.control_start();
-          const startEl = document.getElementById("display-start");
-          if (startEl) startEl.remove();
+          overlayController.markStarted();
 
           try {
             if (!xl3Mod) {

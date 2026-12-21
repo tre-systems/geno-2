@@ -1,6 +1,6 @@
 use crate::control::{ControlHandles, PerfMacros, RenderSnapshot};
 use crate::core::MusicEngine;
-use crate::{audio, dom, events, frame, input, overlay, render};
+use crate::{audio, dom, events, frame, input, render};
 use glam::Vec3;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -72,31 +72,46 @@ async fn build_audio_and_engine(_document: web::Document) -> anyhow::Result<Init
     })
 }
 
-fn wire_overlay_buttons(audio_ctx: &web::AudioContext, paused: &Rc<RefCell<bool>>) {
-    if let Some(doc2) = dom::window_document() {
-        let paused_ok = paused.clone();
-        let audio_ok = audio_ctx.clone();
-        dom::add_click_listener(&doc2, "overlay-ok", move || {
-            *paused_ok.borrow_mut() = false;
-            _ = audio_ok.resume();
-            if let Some(w2) = web::window() {
-                if let Some(d2) = w2.document() {
-                    overlay::hide(&d2);
-                }
-            }
-        });
+fn wire_overlay_dismiss(
+    document: &web::Document,
+    audio_ctx: &web::AudioContext,
+    paused: &Rc<RefCell<bool>>,
+) {
+    let Some(el) = document.get_element_by_id("start-overlay") else {
+        return;
+    };
+    let Ok(dialog) = el.dyn_into::<web::HtmlDialogElement>() else {
+        return;
+    };
 
-        let paused_close = paused.clone();
-        let audio_close = audio_ctx.clone();
-        dom::add_click_listener(&doc2, "overlay-close", move || {
-            *paused_close.borrow_mut() = false;
-            _ = audio_close.resume();
-            if let Some(w2) = web::window() {
-                if let Some(d2) = w2.document() {
-                    overlay::hide(&d2);
-                }
+    let started = Rc::new(Cell::new(false));
+
+    // If the user dismissed the initial modal while WASM was still loading,
+    // honor it immediately so playback begins without a second prompt.
+    if dialog.get_attribute("data-dismissed").as_deref() == Some("true") {
+        started.set(true);
+        *paused.borrow_mut() = false;
+        _ = audio_ctx.resume();
+    }
+
+    // Unlock audio synchronously inside the user gesture (`submit` for modal
+    // form buttons, `cancel` for Escape / light-dismiss) and finalize state on
+    // `close` for every dismissal path (including `H` and Safari fallback).
+    for event_name in ["submit", "cancel", "close"] {
+        let audio = audio_ctx.clone();
+        let paused = paused.clone();
+        let started = started.clone();
+        let closure = Closure::wrap(Box::new(move || {
+            if !started.get() {
+                started.set(true);
+                *paused.borrow_mut() = false;
+                _ = audio.resume();
+            } else if !*paused.borrow() {
+                _ = audio.resume();
             }
-        });
+        }) as Box<dyn FnMut()>);
+        _ = dialog.add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref());
+        closure.forget();
     }
 }
 
@@ -128,7 +143,7 @@ async fn init() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!(format!("{:?}", e)))?;
 
     // Don't acquire a 2D context: keep the canvas free for WebGPU to claim.
-    // The start overlay is toggled with 'h' once audio is initialized (below).
+    // The initial dialog overlay starts playback on dismissal and toggles with 'H'.
 
     // Keep the canvas backing size at CSS size * devicePixelRatio.
     wire_canvas_resize(&canvas);
@@ -152,7 +167,7 @@ async fn init() -> anyhow::Result<()> {
                 }
             };
 
-            wire_overlay_buttons(&audio_ctx, &paused);
+            wire_overlay_dismiss(&document, &audio_ctx, &paused);
             events::wire_overlay_toggle_h(&document);
 
             // FX buses + living foundation bed tuned to the default instrument

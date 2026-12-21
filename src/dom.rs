@@ -6,19 +6,6 @@ pub fn window_document() -> Option<web::Document> {
     web::window().and_then(|w| w.document())
 }
 
-#[inline]
-pub fn add_click_listener(
-    document: &web::Document,
-    element_id: &str,
-    handler: impl FnMut() + 'static,
-) {
-    if let Some(el) = document.get_element_by_id(element_id) {
-        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(handler) as Box<dyn FnMut()>);
-        _ = el.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
-        closure.forget();
-    }
-}
-
 pub fn sync_canvas_backing_size(canvas: &web::HtmlCanvasElement) {
     if let Some(w) = web::window() {
         let dpr = w

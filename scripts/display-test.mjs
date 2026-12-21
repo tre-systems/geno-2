@@ -100,16 +100,14 @@ try {
   });
   await control.goto(`http://localhost:${stat.port}/control.html`, { waitUntil: "load" });
   const panelCode = await control.$eval("#panel-code", (el) => el.textContent.trim());
-  await surface.keyboard.press("KeyH");
   await surface.waitForFunction(
     `(() => {
       const el = document.getElementById("start-overlay");
-      if (!el) return false;
-      const style = el.getAttribute("style") || "";
-      return !/display:\\s*none/.test(style) && !el.classList.contains("hidden");
+      return !!el && (el instanceof HTMLDialogElement ? el.open : !el.classList.contains("hidden"));
     })()`,
     { timeout: 5000 },
   );
+  check("initial help overlay visible on load", true);
   await surface.$eval(
     "#control-code",
     (el, code) => {
@@ -129,6 +127,23 @@ try {
     { timeout: 10000 },
   );
   check("control panel linked by code", true);
+
+  await surface.bringToFront();
+  const okBox = await surface.$eval("#overlay-ok", (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await surface.mouse.click(okBox.x, okBox.y);
+  await surface.waitForFunction(
+    `(() => {
+      const el = document.getElementById("start-overlay");
+      return !!el && !(el instanceof HTMLDialogElement ? el.open : !el.classList.contains("hidden"));
+    })()`,
+    { timeout: 5000 },
+  );
+  const startedState = JSON.parse(await surface.evaluate("window.__geno.control_get_state()"));
+  check("dismissing initial overlay starts playback", startedState.paused === false);
+  await control.bringToFront();
 
   await control.$eval("#bpm", (el) => {
     el.value = "123";

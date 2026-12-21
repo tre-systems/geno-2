@@ -1,37 +1,34 @@
+use wasm_bindgen::JsCast;
 use web_sys as web;
+
+fn dialog_el(document: &web::Document) -> Option<web::HtmlDialogElement> {
+    document
+        .get_element_by_id("start-overlay")?
+        .dyn_into::<web::HtmlDialogElement>()
+        .ok()
+}
 
 #[inline]
 pub fn show(document: &web::Document) {
-    if let Some(el) = document.get_element_by_id("start-overlay") {
-        let cl = el.class_list();
-        _ = cl.remove_1("hidden");
-        // fallback for environments without CSS class
-        _ = el.set_attribute("style", "");
+    if let Some(dialog) = dialog_el(document) {
+        if !dialog.open() {
+            _ = dialog.show_modal();
+        }
     }
 }
 
 #[inline]
 pub fn hide(document: &web::Document) {
-    if let Some(el) = document.get_element_by_id("start-overlay") {
-        let cl = el.class_list();
-        _ = cl.add_1("hidden");
-        // fallback
-        _ = el.set_attribute("style", "display:none");
+    if let Some(dialog) = dialog_el(document) {
+        if dialog.open() {
+            dialog.close();
+        }
     }
 }
 
 #[inline]
 pub fn is_hidden(document: &web::Document) -> bool {
-    if let Some(el) = document.get_element_by_id("start-overlay") {
-        if el.class_list().contains("hidden") {
-            return true;
-        }
-        return el
-            .get_attribute("style")
-            .map(|s| s.contains("display:none"))
-            .unwrap_or(false);
-    }
-    false
+    dialog_el(document).map(|d| !d.open()).unwrap_or(true)
 }
 
 #[inline]

@@ -60,6 +60,14 @@ fn update_hint_after_change(engine: &Rc<RefCell<MusicEngine>>) {
 }
 
 pub fn handle_global_keydown(ev: &web::KeyboardEvent, w: &KeyboardWiring) {
+    if let Some(doc) = crate::dom::window_document() {
+        if !overlay::is_hidden(&doc) {
+            return;
+        }
+    }
+    if ev.meta_key() || ev.ctrl_key() || ev.alt_key() {
+        return;
+    }
     let key = ev.key();
     let engine = &w.engine;
     let paused = &w.paused;
@@ -106,6 +114,10 @@ pub fn handle_global_keydown(ev: &web::KeyboardEvent, w: &KeyboardWiring) {
             w.play_cue();
         }
         " " => {
+            if ev.repeat() {
+                ev.prevent_default();
+                return;
+            }
             let mut p = paused.borrow_mut();
             *p = !*p;
             log::info!("[keys] paused={}", *p);
@@ -168,6 +180,10 @@ pub fn handle_global_keydown(ev: &web::KeyboardEvent, w: &KeyboardWiring) {
             update_hint_after_change(engine);
         }
         "Enter" => {
+            if ev.repeat() {
+                ev.prevent_default();
+                return;
+            }
             if let Some(win) = web::window() {
                 if let Some(doc) = win.document() {
                     if doc.fullscreen_element().is_some() {
@@ -200,12 +216,15 @@ pub fn handle_global_keydown(ev: &web::KeyboardEvent, w: &KeyboardWiring) {
     }
 }
 
-// Wire an 'H' key handler to toggle the overlay without affecting pause state
+// Wire an 'H' key handler to toggle the help dialog without altering pause state
 pub fn wire_overlay_toggle_h(document: &web::Document) {
     if let Some(window) = web::window() {
         let doc = document.clone();
         let closure =
             wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: web::KeyboardEvent| {
+                if ev.meta_key() || ev.ctrl_key() || ev.alt_key() {
+                    return;
+                }
                 let key = ev.key();
                 if key == "h" || key == "H" {
                     crate::overlay::toggle(&doc);

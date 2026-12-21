@@ -189,7 +189,7 @@ Pointer and keyboard handlers live in `events/`; the full control list is in the
 
 The instrument can be driven from a separate local panel without rendering controls over the performance output:
 
-- **Instrument.** `/` opens the clean touch surface by default and shows only a tap-to-start audio unlock layer over the canvas. The help panel remains available with `H`, including the bottom-right code entry for linking a panel. If no panel is linked, keyboard, pointer, and touch controls remain local.
+- **Instrument.** `/` opens with a native modal controls/intro dialog (`<dialog id="start-overlay">`); dismissing it unlocks `AudioContext` and starts playback immediately (suppressible with `?display=1`). The help dialog remains available anytime with `H`, including the right-hand control panel pairing input. If no panel is linked, keyboard, pointer, and touch controls remain local.
 - **Panel.** `control.html` (`/control`) generates a six-digit code and sends tempo, detune, root, scale, seed, master volume, and pause messages over a same-origin `BroadcastChannel`, with `localStorage` as a fallback for browser contexts that need it.
 - **Setters.** `src/control.rs` exposes `bpm`, `detune`, `root`, `scale`, `seed`, `paused`, `volume`, and `start` over handles stashed by `wasm_app`, backed by `MusicEngine::reseed_all` and `core::scale_for_name`.
 - **Pairing + state reflection.** The instrument only accepts panel messages whose `code` matches the entered pairing code. It posts `control_get_state()` back to `/control` with that same code, so the linked panel follows keyboard/touch changes without needing any visible canvas UI.

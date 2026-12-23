@@ -26,8 +26,8 @@
     "check": "npm run check:rust && npm run check:js && npm run check:diagrams && npm run ci",
     "setup": "git config core.hooksPath .githooks && chmod +x .githooks/*",
     "nuke": "rm -rf .wrangler node_modules package-lock.json && npm install && npm run dev",
-    "deps": "npx npm-check-updates",
-    "deps:update": "npx npm-check-updates -u && npm run nuke"
+    "deps": "npx --yes npm-check-updates",
+    "deps:update": "npx --yes npm-check-updates -u && npm run nuke"
   },
   "repository": {
     "type": "git",
@@ -51,7 +51,6 @@
   },
   "homepage": "https://github.com/tre-systems/geno-2#readme",
   "devDependencies": {
-    "npm-check-updates": "^18.3.1",
     "puppeteer": "^25.13.0",
     "wrangler": "^4.175.0",
     "ws": "^8.23.3"

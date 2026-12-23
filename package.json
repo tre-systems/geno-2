@@ -51,7 +51,7 @@
   },
   "homepage": "https://github.com/tre-systems/geno-2#readme",
   "devDependencies": {
-    "npm-check-updates": "^18.3.1",
+    "npm-check-updates": "^23.1.0",
     "puppeteer": "^25.13.0",
     "wrangler": "^4.175.0",
     "ws": "^8.23.3"

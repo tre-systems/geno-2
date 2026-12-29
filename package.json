@@ -51,8 +51,8 @@
   },
   "homepage": "https://github.com/tre-systems/geno-2#readme",
   "devDependencies": {
-    "puppeteer": "^25.13.0",
-    "wrangler": "^4.175.0",
-    "ws": "^8.23.3"
+    "puppeteer": "^25.19.0",
+    "wrangler": "^4.176.2",
+    "ws": "^8.23.4"
   }
 }
